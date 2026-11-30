@@ -1,0 +1,919 @@
+import { VersoStore } from "../state/store";
+import { CanvasDocument, ToolCallResult, ToolDefinition } from "../types";
+import { buildReviewPrompt } from "./prompt";
+import {
+  CanvasMutationOp,
+  NoteEditOp,
+  applyCanvasMutations,
+  computeRevision,
+  computeTextEdits,
+  slugifyTitle,
+} from "./revision";
+import { VaultBridge } from "./vaultBridge";
+
+export const VERSO_TOOL_DEFINITIONS: ToolDefinition[] = [
+  {
+    name: "verso_read_note",
+    description:
+      "Read a Markdown note's full content, current revision hash, unresolved human comment threads, awaiting-human threads, and pending suggestions. Always call this before editing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Vault-relative path of the Markdown note." },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "verso_get_style",
+    description:
+      "Load the user's durable writing style, tone, and formatting preferences from the vault style note before editing prose.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "verso_record_style",
+    description:
+      "Persist a durable writing style or formatting preference discovered from user feedback into the vault style note.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        rule: { type: "string", description: "Concise style rule to remember across sessions." },
+        category: {
+          type: "string",
+          description: "Optional category such as Tone, Structure, Visuals, or Citations.",
+        },
+      },
+      required: ["rule"],
+    },
+  },
+  {
+    name: "verso_edit_note",
+    description:
+      "Apply one or more surgical edits to a Markdown note with optimistic revision locking. Never blind-overwrite: pass expectedRevision from verso_read_note.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Vault-relative path of the note." },
+        expectedRevision: {
+          type: "string",
+          description: "The revision hash returned by the latest verso_read_note call.",
+        },
+        edits: {
+          type: "array",
+          description: "Ordered list of surgical edits to apply.",
+          items: {
+            type: "object",
+            properties: {
+              mode: {
+                type: "string",
+                enum: ["replace", "append", "prepend", "insert_after", "insert_before"],
+              },
+              targetText: {
+                type: "string",
+                description: "Exact text anchor in the note (required for replace/insert_after/insert_before).",
+              },
+              replacementText: {
+                type: "string",
+                description: "New text to write.",
+              },
+            },
+            required: ["replacementText"],
+          },
+        },
+      },
+      required: ["path", "expectedRevision", "edits"],
+    },
+  },
+  {
+    name: "verso_propose_suggestion",
+    description:
+      "Propose a reviewable inline replacement (Accept / Reject diff widget) in a Markdown note without immediately overwriting the prose.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Vault-relative path of the note." },
+        expectedRevision: {
+          type: "string",
+          description: "Revision hash from the latest verso_read_note call.",
+        },
+        targetText: {
+          type: "string",
+          description: "Exact text in the note to replace (for example, the inline '@ ...' directive or selected paragraph).",
+        },
+        replacementText: {
+          type: "string",
+          description: "Proposed replacement markdown.",
+        },
+        commentId: { type: "string", description: "Optional comment ID this suggestion addresses." },
+        rationale: { type: "string", description: "Short one-sentence rationale shown on the diff card." },
+      },
+      required: ["path", "expectedRevision", "targetText", "replacementText"],
+    },
+  },
+  {
+    name: "verso_review_suggestion",
+    description: "Accept or reject an existing pending suggestion by its ID.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        suggestionId: { type: "string" },
+        decision: { type: "string", enum: ["accept", "reject"] },
+      },
+      required: ["suggestionId", "decision"],
+    },
+  },
+  {
+    name: "verso_reply_comment",
+    description:
+      "Reply to a comment thread as the AI collaborator. Set resolve=true when the task is completed; set resolve=false when answering a question or asking one specific clarifying question.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        commentId: { type: "string" },
+        message: { type: "string", description: "Short, clear reply to the user." },
+        resolve: { type: "boolean", description: "True if resolved; false if awaiting human input." },
+      },
+      required: ["commentId", "message", "resolve"],
+    },
+  },
+  {
+    name: "verso_create_artifact",
+    description:
+      "Create a self-contained interactive HTML/SVG visual diagram or widget as a Verso Artifact, and optionally embed it into a note directly or as a suggestion.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Short descriptive diagram title." },
+        html: {
+          type: "string",
+          description: "Complete self-contained HTML/SVG markup with clean inline CSS.",
+        },
+        notePath: {
+          type: "string",
+          description: "Optional note path where the verso-artifact block should be embedded.",
+        },
+        expectedRevision: {
+          type: "string",
+          description: "Required when notePath is provided.",
+        },
+        replaceTargetText: {
+          type: "string",
+          description: "Exact text in notePath to replace with the embedded artifact block (e.g. inline '@ ...' directive).",
+        },
+        embedDirectly: {
+          type: "boolean",
+          description: "If true, embeds directly into the note; if false, creates a suggestion.",
+        },
+        commentId: { type: "string" },
+      },
+      required: ["title", "html"],
+    },
+  },
+  {
+    name: "verso_search_vault",
+    description:
+      "Search Markdown notes across the user's Obsidian vault by title, headings, tags, and content snippets to ground research and citations.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keywords or topic to search." },
+        limit: { type: "number", description: "Max results (default 8, max 20)." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "verso_read_file_context",
+    description:
+      "Read a vault file (markdown, json, code, or metadata for binary files like PDF/images).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "verso_canvas_read",
+    description:
+      "Read an Obsidian .canvas file (nodes, edges, revision, enriched snippets for file nodes, and unresolved comments).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Vault-relative .canvas path." },
+        selectedNodeIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional node IDs currently selected by the user.",
+        },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "verso_canvas_mutate",
+    description:
+      "Mutate an Obsidian .canvas file by adding/updating/removing text nodes, file nodes, groups, and edges with optimistic revision checking and automatic non-overlapping layout.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Vault-relative .canvas path." },
+        expectedRevision: {
+          type: "string",
+          description: "Revision hash from the latest verso_canvas_read call.",
+        },
+        anchorNodeIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional anchor node IDs near which new nodes should be placed.",
+        },
+        ops: {
+          type: "array",
+          description: "List of canvas mutation operations.",
+          items: {
+            type: "object",
+            properties: {
+              op: {
+                type: "string",
+                enum: [
+                  "add_text_node",
+                  "add_file_node",
+                  "add_group",
+                  "update_node",
+                  "remove_node",
+                  "add_edge",
+                  "remove_edge",
+                ],
+              },
+              id: { type: "string" },
+              text: { type: "string" },
+              file: { type: "string" },
+              subpath: { type: "string" },
+              label: { type: "string" },
+              color: { type: "string" },
+              x: { type: "number" },
+              y: { type: "number" },
+              width: { type: "number" },
+              height: { type: "number" },
+              nearNodeId: { type: "string" },
+              fromNode: { type: "string" },
+              toNode: { type: "string" },
+              fromSide: { type: "string", enum: ["top", "right", "bottom", "left"] },
+              toSide: { type: "string", enum: ["top", "right", "bottom", "left"] },
+              fromEnd: { type: "string", enum: ["none", "arrow"] },
+              toEnd: { type: "string", enum: ["none", "arrow"] },
+            },
+            required: ["op"],
+          },
+        },
+      },
+      required: ["path", "expectedRevision", "ops"],
+    },
+  },
+  {
+    name: "verso_wait_for_tasks",
+    description:
+      "For external MCP agents: block until the user triggers a new inline @, Canvas, PDF, or File Explorer task in Obsidian, returning the ready-to-execute [verso review] prompt(s).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        timeoutSeconds: {
+          type: "number",
+          description: "How long to wait before returning an empty poll (default 30, max 120).",
+        },
+      },
+    },
+  },
+];
+
+export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
+  {
+    name: "arxiv_search",
+    description:
+      "Search arXiv papers via Verso Cloud and return verified titles, authors, dates, abstracts, and canonical arXiv/PDF URLs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keywords or paper title to search on arXiv." },
+        maxResults: { type: "number", description: "Number of results (1-10, default 5)." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "web_search",
+    description:
+      "Search the live web via Verso Cloud (Tavily or Gemini Google Search Grounding) and return a grounded summary with source URLs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Web search query." },
+        maxResults: { type: "number", description: "Maximum results (default 5)." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "pdf_vision",
+    description:
+      "Analyze a base64 PNG/JPEG page or figure via Verso Cloud Gemini multimodal vision to extract equations, tables, and structure.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        imageBase64: { type: "string", description: "Base64-encoded image bytes." },
+        mimeType: { type: "string", description: "MIME type (default image/png)." },
+        prompt: { type: "string", description: "Analysis instruction." },
+      },
+      required: ["imageBase64", "prompt"],
+    },
+  },
+  {
+    name: "artifact_publish",
+    description:
+      "Publish a self-contained HTML/SVG Verso Artifact to Cloudflare R2 and return a persistent hosted share URL.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        html: { type: "string" },
+      },
+      required: ["title", "html"],
+    },
+  },
+];
+
+export class VersoToolExecutor {
+  constructor(
+    private store: VersoStore,
+    private vault: VaultBridge,
+  ) {}
+
+  getDefinitions(includeWaitForTasks = true, includeCloudTools = false): ToolDefinition[] {
+    const base = includeWaitForTasks
+      ? VERSO_TOOL_DEFINITIONS
+      : VERSO_TOOL_DEFINITIONS.filter((t) => t.name !== "verso_wait_for_tasks");
+    if (includeCloudTools) {
+      return [...base, ...VERSO_CLOUD_TOOL_DEFINITIONS];
+    }
+    return base;
+  }
+
+  async execute(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+    try {
+      switch (name) {
+        case "verso_read_note":
+          return await this.readNote(String(args.path ?? ""));
+        case "verso_get_style":
+          return await this.getStyle();
+        case "verso_record_style":
+          return await this.recordStyle(
+            String(args.rule ?? ""),
+            args.category ? String(args.category) : undefined,
+          );
+        case "verso_edit_note":
+          return await this.editNote(
+            String(args.path ?? ""),
+            String(args.expectedRevision ?? ""),
+            (args.edits as NoteEditOp[]) ?? [],
+          );
+        case "verso_propose_suggestion":
+          return await this.proposeSuggestion({
+            path: String(args.path ?? ""),
+            expectedRevision: String(args.expectedRevision ?? ""),
+            targetText: String(args.targetText ?? ""),
+            replacementText: String(args.replacementText ?? ""),
+            commentId: args.commentId ? String(args.commentId) : undefined,
+            rationale: args.rationale ? String(args.rationale) : undefined,
+          });
+        case "verso_review_suggestion":
+          return await this.reviewSuggestion(
+            String(args.suggestionId ?? ""),
+            args.decision === "reject" ? "reject" : "accept",
+          );
+        case "verso_reply_comment":
+          return this.replyComment(
+            String(args.commentId ?? ""),
+            String(args.message ?? ""),
+            Boolean(args.resolve),
+          );
+        case "verso_create_artifact":
+          return await this.createArtifact({
+            title: String(args.title ?? "Diagram"),
+            html: String(args.html ?? ""),
+            notePath: args.notePath ? String(args.notePath) : undefined,
+            expectedRevision: args.expectedRevision ? String(args.expectedRevision) : undefined,
+            replaceTargetText: args.replaceTargetText ? String(args.replaceTargetText) : undefined,
+            embedDirectly:
+              args.embedDirectly !== undefined ? Boolean(args.embedDirectly) : undefined,
+            commentId: args.commentId ? String(args.commentId) : undefined,
+          });
+        case "verso_search_vault":
+          return await this.searchVault(
+            String(args.query ?? ""),
+            typeof args.limit === "number" ? args.limit : 8,
+          );
+        case "verso_read_file_context":
+          return await this.readFileContext(String(args.path ?? ""));
+        case "verso_canvas_read":
+          return await this.canvasRead(
+            String(args.path ?? ""),
+            Array.isArray(args.selectedNodeIds)
+              ? args.selectedNodeIds.map(String)
+              : undefined,
+          );
+        case "verso_canvas_mutate":
+          return await this.canvasMutate(
+            String(args.path ?? ""),
+            String(args.expectedRevision ?? ""),
+            (args.ops as CanvasMutationOp[]) ?? [],
+            Array.isArray(args.anchorNodeIds) ? args.anchorNodeIds.map(String) : undefined,
+          );
+        case "verso_wait_for_tasks":
+          return await this.waitForTasks(
+            typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : 30,
+          );
+        case "arxiv_search":
+          return await this.callCloudTool("arxiv", args);
+        case "web_search":
+          return await this.callCloudTool("web-search", args);
+        case "pdf_vision":
+          return await this.callCloudTool("pdf-vision", args);
+        case "artifact_publish":
+          return await this.callCloudTool("artifact-publish", args);
+        default:
+          return { ok: false, error: `Unknown tool: ${name}` };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private async readNote(path: string): Promise<ToolCallResult> {
+    if (!path) return { ok: false, error: "path is required." };
+    const content = await this.vault.readFile(path);
+    if (content === null) {
+      return { ok: false, error: `Note not found: ${path}` };
+    }
+    const revision = computeRevision(content);
+    const allOpenThreads = this.store.getThreadsForPath(path, false);
+    const unresolvedHumanThreads = allOpenThreads.filter((t) => {
+      const last = t.messages[t.messages.length - 1];
+      return last?.author === "human";
+    });
+    const awaitingHumanThreads = allOpenThreads.filter((t) => {
+      const last = t.messages[t.messages.length - 1];
+      return last?.author === "ai";
+    });
+    const pendingSuggestions = this.store.getPendingSuggestions(path);
+
+    return {
+      ok: true,
+      data: {
+        path,
+        revision,
+        defaultWriteMode: this.store.settings.defaultWriteMode,
+        content,
+        unresolvedHumanThreads,
+        awaitingHumanThreads,
+        pendingSuggestions,
+      },
+    };
+  }
+
+  private async getStyle(): Promise<ToolCallResult> {
+    const stylePath = this.store.settings.styleNotePath;
+    const content = await this.vault.readFile(stylePath);
+    return {
+      ok: true,
+      data: {
+        styleNotePath: stylePath,
+        content:
+          content ??
+          "# Style Guide\n(No durable style rules recorded yet. Match the note's existing voice and clarity.)",
+      },
+    };
+  }
+
+  private async recordStyle(rule: string, category?: string): Promise<ToolCallResult> {
+    if (!rule.trim()) return { ok: false, error: "rule is required." };
+    const stylePath = this.store.settings.styleNotePath;
+    const existing = (await this.vault.readFile(stylePath)) ?? "# Verso Durable Style Signals\n";
+    const stamp = new Date().toISOString().slice(0, 10);
+    const prefix = category ? `**[${category}]** ` : "";
+    const line = `- (${stamp}) ${prefix}${rule.trim()}`;
+    const updated = existing.endsWith("\n") ? `${existing}${line}\n` : `${existing}\n${line}\n`;
+    await this.vault.writeFile(stylePath, updated);
+    this.store.addActivity(stylePath, `Recorded durable style rule: ${rule.trim().slice(0, 60)}`, "done");
+    return { ok: true, data: { styleNotePath: stylePath, recorded: line } };
+  }
+
+  private async editNote(
+    path: string,
+    expectedRevision: string,
+    edits: NoteEditOp[],
+  ): Promise<ToolCallResult> {
+    if (!path) return { ok: false, error: "path is required." };
+    if (!Array.isArray(edits) || edits.length === 0) {
+      return { ok: false, error: "edits must be a non-empty array." };
+    }
+    const current = await this.vault.readFile(path);
+    if (current === null) {
+      return { ok: false, error: `Note not found: ${path}` };
+    }
+    const currentRevision = computeRevision(current);
+    if (expectedRevision && expectedRevision !== currentRevision) {
+      return {
+        ok: false,
+        error: `Revision mismatch on ${path}: expected ${expectedRevision}, actual ${currentRevision}. Call verso_read_note first before retrying.`,
+      };
+    }
+
+    const computed = computeTextEdits(current, edits);
+    if (!computed.ok) {
+      return { ok: false, error: computed.error };
+    }
+
+    await this.vault.applyNoteRangeEdits(path, computed.ranges, computed.newContent);
+    const newRevision = computeRevision(computed.newContent);
+    this.store.addActivity(path, `Applied ${edits.length} direct edit(s) (rev ${newRevision})`, "done");
+    return {
+      ok: true,
+      data: { path, previousRevision: currentRevision, revision: newRevision, appliedCount: edits.length },
+    };
+  }
+
+  private async proposeSuggestion(input: {
+    path: string;
+    expectedRevision: string;
+    targetText: string;
+    replacementText: string;
+    commentId?: string;
+    rationale?: string;
+  }): Promise<ToolCallResult> {
+    const current = await this.vault.readFile(input.path);
+    if (current === null) {
+      return { ok: false, error: `Note not found: ${input.path}` };
+    }
+    const currentRevision = computeRevision(current);
+    if (input.expectedRevision && input.expectedRevision !== currentRevision) {
+      return {
+        ok: false,
+        error: `Revision mismatch on ${input.path}: expected ${input.expectedRevision}, actual ${currentRevision}. Re-read before proposing suggestion.`,
+      };
+    }
+    if (!input.targetText || !current.includes(input.targetText)) {
+      return {
+        ok: false,
+        error: `targetText not found verbatim in ${input.path}. Make sure targetText matches the exact text in the note.`,
+      };
+    }
+
+    const suggestion = this.store.createSuggestion({
+      notePath: input.path,
+      commentId: input.commentId,
+      targetText: input.targetText,
+      replacementText: input.replacementText,
+      rationale: input.rationale,
+    });
+    this.store.addActivity(
+      input.path,
+      `Proposed suggestion (${suggestion.id}): ${input.rationale || "ready for Accept/Reject"}`,
+      "done",
+      input.commentId,
+    );
+    return { ok: true, data: { suggestion } };
+  }
+
+  async reviewSuggestion(
+    suggestionId: string,
+    decision: "accept" | "reject",
+  ): Promise<ToolCallResult> {
+    const suggestion = this.store.getSuggestion(suggestionId);
+    if (!suggestion) {
+      return { ok: false, error: `Suggestion not found: ${suggestionId}` };
+    }
+    if (suggestion.status !== "pending") {
+      return { ok: false, error: `Suggestion ${suggestionId} is already ${suggestion.status}.` };
+    }
+
+    if (decision === "reject") {
+      this.store.setSuggestionStatus(suggestionId, "rejected");
+      this.store.addActivity(
+        suggestion.notePath,
+        `Rejected suggestion ${suggestionId}`,
+        "done",
+        suggestion.commentId,
+      );
+      return { ok: true, data: { suggestionId, status: "rejected" } };
+    }
+
+    const current = await this.vault.readFile(suggestion.notePath);
+    if (current === null) {
+      return { ok: false, error: `Note not found: ${suggestion.notePath}` };
+    }
+    const computed = computeTextEdits(current, [
+      {
+        mode: "replace",
+        targetText: suggestion.targetText,
+        replacementText: suggestion.replacementText,
+      },
+    ]);
+    if (!computed.ok) {
+      return { ok: false, error: computed.error };
+    }
+
+    await this.vault.applyNoteRangeEdits(
+      suggestion.notePath,
+      computed.ranges,
+      computed.newContent,
+    );
+    this.store.setSuggestionStatus(suggestionId, "accepted");
+    if (suggestion.commentId) {
+      this.store.resolveThread(suggestion.commentId);
+    }
+    this.store.addActivity(
+      suggestion.notePath,
+      `Accepted suggestion ${suggestionId}`,
+      "done",
+      suggestion.commentId,
+    );
+    return {
+      ok: true,
+      data: {
+        suggestionId,
+        status: "accepted",
+        revision: computeRevision(computed.newContent),
+      },
+    };
+  }
+
+  private replyComment(
+    commentId: string,
+    message: string,
+    resolve: boolean,
+  ): ToolCallResult {
+    const updated = this.store.appendAiReply(commentId, message, resolve);
+    if (!updated) {
+      return { ok: false, error: `Comment thread not found: ${commentId}` };
+    }
+    this.store.addActivity(
+      updated.target.path,
+      resolve ? `Resolved comment: ${message.slice(0, 80)}` : `Awaiting reply: ${message.slice(0, 80)}`,
+      resolve ? "done" : "awaiting_human",
+      commentId,
+    );
+    return { ok: true, data: { commentId, status: updated.status } };
+  }
+
+  private async createArtifact(input: {
+    title: string;
+    html: string;
+    notePath?: string;
+    expectedRevision?: string;
+    replaceTargetText?: string;
+    embedDirectly?: boolean;
+    commentId?: string;
+  }): Promise<ToolCallResult> {
+    const folder = this.store.settings.artifactFolder.replace(/\/+$/, "");
+    const slug = slugifyTitle(input.title);
+    const artifactPath = `${folder}/${slug}.html`;
+    await this.vault.writeFile(artifactPath, input.html);
+
+    const fence = [
+      "```verso-artifact",
+      `title: ${input.title}`,
+      `src: ${artifactPath}`,
+      "```",
+    ].join("\n");
+
+    let embedded: "direct" | "suggestion" | "none" = "none";
+    let newRevision: string | undefined;
+
+    if (input.notePath) {
+      const direct =
+        input.embedDirectly !== undefined
+          ? input.embedDirectly
+          : this.store.settings.defaultWriteMode === "direct";
+
+      if (direct) {
+        const editRes = await this.editNote(
+          input.notePath,
+          input.expectedRevision ?? "",
+          [
+            input.replaceTargetText
+              ? {
+                  mode: "replace",
+                  targetText: input.replaceTargetText,
+                  replacementText: fence,
+                }
+              : {
+                  mode: "append",
+                  replacementText: fence,
+                },
+          ],
+        );
+        if (!editRes.ok) return editRes;
+        embedded = "direct";
+        newRevision = (editRes.data as { revision?: string })?.revision;
+      } else if (input.replaceTargetText) {
+        const sugRes = await this.proposeSuggestion({
+          path: input.notePath,
+          expectedRevision: input.expectedRevision ?? "",
+          targetText: input.replaceTargetText,
+          replacementText: fence,
+          commentId: input.commentId,
+          rationale: input.title,
+        });
+        if (!sugRes.ok) return sugRes;
+        embedded = "suggestion";
+      }
+    }
+
+    this.store.addActivity(
+      input.notePath ?? artifactPath,
+      `Created Verso Artifact "${input.title}" (${embedded})`,
+      "done",
+      input.commentId,
+    );
+    return {
+      ok: true,
+      data: { title: input.title, artifactPath, fence, embedded, revision: newRevision },
+    };
+  }
+
+  private async searchVault(query: string, limit: number): Promise<ToolCallResult> {
+    const hits = await this.vault.searchVault(query, limit);
+    return { ok: true, data: { query, count: hits.length, hits } };
+  }
+
+  private async readFileContext(path: string): Promise<ToolCallResult> {
+    const info = await this.vault.getFileContext(path);
+    if (!info) return { ok: false, error: `File not found: ${path}` };
+    return { ok: true, data: info };
+  }
+
+  private async canvasRead(
+    path: string,
+    selectedNodeIds?: string[],
+  ): Promise<ToolCallResult> {
+    if (!path) return { ok: false, error: "path is required." };
+    const raw = await this.vault.readFile(path);
+    if (raw === null) return { ok: false, error: `Canvas not found: ${path}` };
+    const revision = computeRevision(raw);
+    let parsed: CanvasDocument;
+    try {
+      const json = JSON.parse(raw) as Partial<CanvasDocument>;
+      parsed = {
+        nodes: Array.isArray(json.nodes) ? json.nodes : [],
+        edges: Array.isArray(json.edges) ? json.edges : [],
+      };
+    } catch (err) {
+      return { ok: false, error: `Invalid canvas JSON in ${path}: ${String(err)}` };
+    }
+
+    const enrichedNodes = await Promise.all(
+      parsed.nodes.map(async (node) => {
+        if (node.type === "file" && node.file) {
+          const content = await this.vault.readFile(node.file);
+          return {
+            ...node,
+            selected: selectedNodeIds ? selectedNodeIds.includes(node.id) : false,
+            filePreview: content ? content.slice(0, 1200) : undefined,
+          };
+        }
+        return {
+          ...node,
+          selected: selectedNodeIds ? selectedNodeIds.includes(node.id) : false,
+        };
+      }),
+    );
+
+    const unresolvedHumanThreads = this.store.getActionableHumanThreads(path);
+
+    return {
+      ok: true,
+      data: {
+        path,
+        revision,
+        selectedNodeIds: selectedNodeIds ?? [],
+        nodes: enrichedNodes,
+        edges: parsed.edges,
+        unresolvedHumanThreads,
+      },
+    };
+  }
+
+  private async canvasMutate(
+    path: string,
+    expectedRevision: string,
+    ops: CanvasMutationOp[],
+    anchorNodeIds?: string[],
+  ): Promise<ToolCallResult> {
+    if (!path) return { ok: false, error: "path is required." };
+    if (!Array.isArray(ops) || ops.length === 0) {
+      return { ok: false, error: "ops must be a non-empty array." };
+    }
+    const raw = await this.vault.readFile(path);
+    if (raw === null) return { ok: false, error: `Canvas not found: ${path}` };
+    const currentRevision = computeRevision(raw);
+    if (expectedRevision && expectedRevision !== currentRevision) {
+      return {
+        ok: false,
+        error: `Canvas revision mismatch on ${path}: expected ${expectedRevision}, actual ${currentRevision}. Re-read with verso_canvas_read first.`,
+      };
+    }
+
+    let parsed: CanvasDocument;
+    try {
+      const json = JSON.parse(raw) as Partial<CanvasDocument>;
+      parsed = {
+        nodes: Array.isArray(json.nodes) ? json.nodes : [],
+        edges: Array.isArray(json.edges) ? json.edges : [],
+      };
+    } catch (err) {
+      return { ok: false, error: `Invalid canvas JSON: ${String(err)}` };
+    }
+
+    const result = applyCanvasMutations(parsed, ops, anchorNodeIds);
+    const nextRaw = JSON.stringify(result.doc, null, 2);
+    await this.vault.writeFile(path, nextRaw);
+    await this.vault.refreshCanvasIfOpen(path);
+
+    const nextRevision = computeRevision(nextRaw);
+    this.store.addActivity(
+      path,
+      `Mutated canvas (${ops.length} op(s), created ${result.createdIds.length} item(s))`,
+      "done",
+    );
+    return {
+      ok: true,
+      data: {
+        path,
+        previousRevision: currentRevision,
+        revision: nextRevision,
+        createdIds: result.createdIds,
+      },
+    };
+  }
+
+  private async callCloudTool(
+    slug: string,
+    args: Record<string, unknown>,
+  ): Promise<ToolCallResult> {
+    const base = this.store.settings.cloudWorkerUrl.trim().replace(/\/+$/, "");
+    const token = this.store.settings.cloudToken.trim();
+    if (!base || !token) {
+      return {
+        ok: false,
+        error: "Verso Cloud token is not configured. Activate Verso Pro in settings.",
+      };
+    }
+    const res = await fetch(`${base}/v1/tools/${slug}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(args),
+    });
+    const json = (await res.json()) as ToolCallResult & { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error ?? `Verso Cloud tool HTTP ${res.status}` };
+    }
+    return json;
+  }
+
+  private async waitForTasks(timeoutSeconds: number): Promise<ToolCallResult> {
+    const events = await this.store.waitForExternalTasks(timeoutSeconds * 1000);
+    if (events.length === 0) {
+      return { ok: true, data: { tasks: [], message: "No new tasks within timeout." } };
+    }
+
+    const tasks = events
+      .map((ev) => {
+        const thread = this.store.getThread(ev.triggerCommentId);
+        if (!thread) return null;
+        return {
+          eventId: ev.eventId,
+          targetPath: ev.targetPath,
+          commentId: thread.id,
+          target: thread.target,
+          prompt: buildReviewPrompt({
+            targetPath: ev.targetPath,
+            triggerThread: thread,
+            writeMode: this.store.settings.defaultWriteMode,
+          }),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    return { ok: true, data: { tasks } };
+  }
+}

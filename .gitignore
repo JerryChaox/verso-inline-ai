@@ -1,0 +1,8 @@
+node_modules/
+main.js
+data.json
+.DS_Store
+*.log
+*.mp4
+*.secret.local
+*.token.local

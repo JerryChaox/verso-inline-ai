@@ -1,0 +1,42 @@
+{
+  "providers": {
+    "verso-gemini": {
+      "baseUrl": "https://YOUR_WORKER.workers.dev/v1/gemini/v1beta",
+      "api": "google-generative-ai",
+      "apiKey": "VERSO_CLOUD_TOKEN",
+      "models": [
+        {
+          "id": "gemini-2.5-pro",
+          "name": "Gemini 2.5 Pro (Verso Cloud)",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 1000000,
+          "maxTokens": 65536
+        },
+        {
+          "id": "gemini-2.5-flash",
+          "name": "Gemini 2.5 Flash (Verso Cloud)",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 1000000,
+          "maxTokens": 65536
+        }
+      ]
+    },
+    "verso-claude": {
+      "baseUrl": "https://YOUR_WORKER.workers.dev/v1/anthropic",
+      "api": "anthropic-messages",
+      "apiKey": "VERSO_CLOUD_TOKEN",
+      "models": [
+        {
+          "id": "claude-sonnet-4-20250514",
+          "name": "Claude Sonnet 4 (Verso Cloud)",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 200000,
+          "maxTokens": 16384
+        }
+      ]
+    }
+  }
+}

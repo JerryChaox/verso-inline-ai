@@ -1,0 +1,324 @@
+import { describe, expect, it } from "vitest";
+import { computeRevision, computeTextEdits } from "../src/core/revision";
+import { VersoToolExecutor } from "../src/core/tools";
+import type { FileContextInfo, VaultBridge, VaultSearchHit } from "../src/core/vaultBridge";
+import {
+  findInlineDirectiveInLine,
+  isExcludedSyntaxNodeName,
+} from "../src/editor/inlineDetection";
+import { VersoMcpServer } from "../src/engine/mcpServer";
+import { VersoStore } from "../src/state/store";
+
+class MemoryVaultBridge implements VaultBridge {
+  files = new Map<string, string>();
+  refreshedCanvases: string[] = [];
+
+  async readFile(path: string): Promise<string | null> {
+    return this.files.get(path) ?? null;
+  }
+
+  async writeFile(path: string, content: string): Promise<void> {
+    this.files.set(path, content);
+  }
+
+  async applyNoteRangeEdits(
+    path: string,
+    _ranges: Array<{ fromOffset: number; toOffset: number; insertText: string }>,
+    fallbackContent: string,
+  ): Promise<void> {
+    this.files.set(path, fallbackContent);
+  }
+
+  async searchVault(query: string, limit: number): Promise<VaultSearchHit[]> {
+    const q = query.toLowerCase();
+    const hits: VaultSearchHit[] = [];
+    for (const [path, content] of this.files.entries()) {
+      if (!path.endsWith(".md")) continue;
+      if (path.toLowerCase().includes(q) || content.toLowerCase().includes(q)) {
+        hits.push({
+          path,
+          basename: path.split("/").pop()?.replace(/\.md$/, "") ?? path,
+          headings: [],
+          tags: [],
+          snippet: content.slice(0, 140),
+        });
+      }
+    }
+    return hits.slice(0, limit);
+  }
+
+  async getFileContext(path: string): Promise<FileContextInfo | null> {
+    const content = this.files.get(path);
+    if (content === undefined) return null;
+    const ext = path.split(".").pop() ?? "";
+    return { path, extension: ext, size: content.length, isText: true, content };
+  }
+
+  async refreshCanvasIfOpen(path: string): Promise<void> {
+    this.refreshedCanvases.push(path);
+  }
+}
+
+describe("Inline @ detection & anti-misfire", () => {
+  it("detects @ directive at line start or after whitespace, with or without trailing space", () => {
+    const m1 = findInlineDirectiveInLine("@ add references here", 10, 31, "@");
+    expect(m1).toEqual({
+      from: 10,
+      to: 31,
+      rawText: "@ add references here",
+      instruction: "add references here",
+    });
+
+    const m2 = findInlineDirectiveInLine("Some prose. @ summarize this", 0, 28, "@");
+    expect(m2?.from).toBe(12);
+    expect(m2?.instruction).toBe("summarize this");
+
+    const m3 = findInlineDirectiveInLine("@帮我查两篇论文", 0, 8, "@");
+    expect(m3?.from).toBe(0);
+    expect(m3?.instruction).toBe("帮我查两篇论文");
+
+    const m4 = findInlineDirectiveInLine("@", 0, 1, "@");
+    expect(m4?.from).toBe(0);
+    expect(m4?.instruction).toBe("");
+  });
+
+  it("ignores email addresses and non-whitespace-preceded @", () => {
+    expect(findInlineDirectiveInLine("contact user@example.com now", 0, 20, "@")).toBeNull();
+    expect(findInlineDirectiveInLine("foo@ bar", 0, 8, "@")).toBeNull();
+  });
+
+  it("identifies excluded syntax tree node names", () => {
+    expect(isExcludedSyntaxNodeName("hmd-codeblock")).toBe(true);
+    expect(isExcludedSyntaxNodeName("inline-code")).toBe(true);
+    expect(isExcludedSyntaxNodeName("frontmatter")).toBe(true);
+    expect(isExcludedSyntaxNodeName("math")).toBe(true);
+    expect(isExcludedSyntaxNodeName("paragraph")).toBe(false);
+  });
+});
+
+describe("Revision lock, suggestions, artifacts, anti-loop, and canvas tools", () => {
+  it("enforces optimistic revision locking and applies surgical edits", async () => {
+    const vault = new MemoryVaultBridge();
+    vault.files.set("notes/rsi.md", "# RSI\n\n@ add references here\n");
+    const store = new VersoStore(null, async () => {});
+    const executor = new VersoToolExecutor(store, vault);
+
+    const readRes = await executor.execute("verso_read_note", { path: "notes/rsi.md" });
+    expect(readRes.ok).toBe(true);
+    const rev = (readRes.data as { revision: string }).revision;
+
+    // Stale revision must fail
+    const badEdit = await executor.execute("verso_edit_note", {
+      path: "notes/rsi.md",
+      expectedRevision: "stale_rev_00",
+      edits: [{ mode: "replace", targetText: "@ add references here", replacementText: "Done" }],
+    });
+    expect(badEdit.ok).toBe(false);
+    expect(badEdit.error).toContain("Revision mismatch");
+
+    // Matching revision succeeds
+    const goodEdit = await executor.execute("verso_edit_note", {
+      path: "notes/rsi.md",
+      expectedRevision: rev,
+      edits: [
+        {
+          mode: "replace",
+          targetText: "@ add references here",
+          replacementText: "## References\n- Paper A",
+        },
+      ],
+    });
+    expect(goodEdit.ok).toBe(true);
+    expect(vault.files.get("notes/rsi.md")).toContain("## References\n- Paper A");
+  });
+
+  it("supports Suggestion Diff accept/reject and anti-loop comment state machine", async () => {
+    const vault = new MemoryVaultBridge();
+    vault.files.set("draft.md", "Intro paragraph.\n\n@ make a table\n");
+    const store = new VersoStore(null, async () => {});
+    const executor = new VersoToolExecutor(store, vault);
+
+    const thread = store.createThread(
+      { kind: "markdown", path: "draft.md", anchorText: "@ make a table" },
+      "make a table",
+    );
+    expect(store.getActionableHumanThreads("draft.md")).toHaveLength(1);
+
+    // AI asks a clarifying question (resolve=false) -> must NOT be actionable until human replies
+    const askRes = await executor.execute("verso_reply_comment", {
+      commentId: thread.id,
+      message: "Should the table include latency and cost columns?",
+      resolve: false,
+    });
+    expect(askRes.ok).toBe(true);
+    expect(store.getActionableHumanThreads("draft.md")).toHaveLength(0);
+
+    // Human replies -> thread becomes actionable again
+    store.appendHumanReply(thread.id, "Yes, include both.");
+    expect(store.getActionableHumanThreads("draft.md")).toHaveLength(1);
+
+    // Propose suggestion & accept
+    const rev = computeRevision(vault.files.get("draft.md")!);
+    const sugRes = await executor.execute("verso_propose_suggestion", {
+      path: "draft.md",
+      expectedRevision: rev,
+      targetText: "@ make a table",
+      replacementText: "| Metric | Value |\n| --- | --- |\n| Latency | Low |",
+      commentId: thread.id,
+      rationale: "Added requested table",
+    });
+    expect(sugRes.ok).toBe(true);
+    const sugId = (sugRes.data as { suggestion: { id: string } }).suggestion.id;
+
+    // File untouched until accepted
+    expect(vault.files.get("draft.md")).toContain("@ make a table");
+
+    const accRes = await executor.reviewSuggestion(sugId, "accept");
+    expect(accRes.ok).toBe(true);
+    expect(vault.files.get("draft.md")).toContain("| Latency | Low |");
+    expect(store.getThread(thread.id)?.status).toBe("resolved");
+  });
+
+  it("creates Verso Artifacts and embeds verso-artifact block", async () => {
+    const vault = new MemoryVaultBridge();
+    vault.files.set("paper.md", "Text\n\n@ visualize loop\n");
+    const store = new VersoStore(null, async () => {});
+    const executor = new VersoToolExecutor(store, vault);
+    const rev = computeRevision(vault.files.get("paper.md")!);
+
+    const res = await executor.execute("verso_create_artifact", {
+      title: "Outer Loop",
+      html: "<svg><rect width='100' height='40'/></svg>",
+      notePath: "paper.md",
+      expectedRevision: rev,
+      replaceTargetText: "@ visualize loop",
+      embedDirectly: true,
+    });
+    expect(res.ok).toBe(true);
+    const artifactPath = (res.data as { artifactPath: string }).artifactPath;
+    expect(vault.files.get(artifactPath)).toContain("<svg>");
+    expect(vault.files.get("paper.md")).toContain("```verso-artifact");
+    expect(vault.files.get("paper.md")).toContain(`src: ${artifactPath}`);
+  });
+
+  it("reads and mutates Obsidian Canvas with non-overlapping layout and edges", async () => {
+    const vault = new MemoryVaultBridge();
+    vault.files.set("notes/idea-a.md", "# Idea A\nModels improve harnesses.");
+    vault.files.set(
+      "board.canvas",
+      JSON.stringify({
+        nodes: [
+          { id: "n1", type: "text", text: "Claim 1", x: 0, y: 0, width: 300, height: 180 },
+          { id: "n2", type: "file", file: "notes/idea-a.md", x: 0, y: 240, width: 300, height: 180 },
+        ],
+        edges: [],
+      }),
+    );
+
+    const store = new VersoStore(null, async () => {});
+    const executor = new VersoToolExecutor(store, vault);
+
+    const read = await executor.execute("verso_canvas_read", {
+      path: "board.canvas",
+      selectedNodeIds: ["n1", "n2"],
+    });
+    expect(read.ok).toBe(true);
+    const data = read.data as {
+      revision: string;
+      nodes: Array<{ id: string; selected: boolean; filePreview?: string }>;
+    };
+    expect(data.nodes.find((n) => n.id === "n2")?.filePreview).toContain("Models improve harnesses");
+    expect(data.nodes.filter((n) => n.selected)).toHaveLength(2);
+
+    const mut = await executor.execute("verso_canvas_mutate", {
+      path: "board.canvas",
+      expectedRevision: data.revision,
+      anchorNodeIds: ["n1"],
+      ops: [
+        { op: "add_text_node", id: "synth1", text: "## Synthesis\nCombined view." },
+        { op: "add_edge", fromNode: "n1", toNode: "synth1", label: "supports" },
+        { op: "add_edge", fromNode: "n2", toNode: "synth1", label: "evidence" },
+      ],
+    });
+    expect(mut.ok).toBe(true);
+    expect(vault.refreshedCanvases).toContain("board.canvas");
+
+    const updated = JSON.parse(vault.files.get("board.canvas")!);
+    expect(updated.nodes).toHaveLength(3);
+    expect(updated.edges).toHaveLength(2);
+    const newNode = updated.nodes.find((n: { id: string }) => n.id === "synth1");
+    expect(newNode.x).toBeGreaterThanOrEqual(380);
+  });
+
+  it("handles text edits cleanly via computeTextEdits", () => {
+    const res = computeTextEdits("A\nB\nC", [
+      { mode: "insert_after", targetText: "B", replacementText: "B2" },
+    ]);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.newContent).toBe("A\nB\n\nB2\nC");
+    }
+  });
+});
+
+describe("Local MCP Server JSON-RPC + wait_for_tasks wakeup", () => {
+  it("serves initialize, tools/list, tools/call, and instant wait_for_tasks wakeup", async () => {
+    const vault = new MemoryVaultBridge();
+    vault.files.set("lab.md", "# Lab\n\n@ check claims\n");
+    const store = new VersoStore(
+      { settings: { mcpPort: 28931, mcpHost: "127.0.0.1", mcpEnabled: true } },
+      async () => {},
+    );
+    const executor = new VersoToolExecutor(store, vault);
+    const server = new VersoMcpServer(store, executor);
+
+    await server.start();
+    try {
+      const health = await fetch("http://127.0.0.1:28931/health").then((r) => r.json());
+      expect(health.ok).toBe(true);
+
+      const initResp = await fetch("http://127.0.0.1:28931/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      }).then((r) => r.json());
+      expect(initResp.result.serverInfo.name).toBe("obsidian-verso");
+
+      const listResp = await fetch("http://127.0.0.1:28931/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      }).then((r) => r.json());
+      expect(listResp.result.tools.length).toBeGreaterThanOrEqual(12);
+
+      // Start long-poll wait_for_tasks, then push a human trigger 40ms later
+      const waitPromise = fetch("http://127.0.0.1:28931/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "verso_wait_for_tasks", arguments: { timeoutSeconds: 5 } },
+        }),
+      }).then((r) => r.json());
+
+      setTimeout(() => {
+        const th = store.createThread(
+          { kind: "markdown", path: "lab.md", anchorText: "@ check claims" },
+          "check claims",
+        );
+        store.enqueueExternalWakeup("lab.md", th.id);
+      }, 40);
+
+      const waitResp = await waitPromise;
+      const payload = JSON.parse(waitResp.result.content[0].text);
+      expect(payload.ok).toBe(true);
+      expect(payload.data.tasks).toHaveLength(1);
+      expect(payload.data.tasks[0].prompt).toContain("[verso review]");
+      expect(payload.data.tasks[0].prompt).toContain("verso_read_note");
+    } finally {
+      await server.stop();
+    }
+  });
+});

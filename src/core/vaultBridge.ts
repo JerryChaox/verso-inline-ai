@@ -1,0 +1,216 @@
+import { App, MarkdownView, TFile, normalizePath } from "obsidian";
+import { ComputedRangeEdit } from "./revision";
+
+export interface VaultSearchHit {
+  path: string;
+  basename: string;
+  headings: string[];
+  tags: string[];
+  snippet: string;
+}
+
+export interface FileContextInfo {
+  path: string;
+  extension: string;
+  size: number;
+  isText: boolean;
+  content?: string;
+}
+
+export interface VaultBridge {
+  readFile(path: string): Promise<string | null>;
+  writeFile(path: string, content: string): Promise<void>;
+  applyNoteRangeEdits(path: string, ranges: ComputedRangeEdit[], fallbackContent: string): Promise<void>;
+  searchVault(query: string, limit: number): Promise<VaultSearchHit[]>;
+  getFileContext(path: string): Promise<FileContextInfo | null>;
+  refreshCanvasIfOpen(path: string): Promise<void>;
+}
+
+const TEXT_EXTENSIONS = new Set([
+  "md",
+  "txt",
+  "canvas",
+  "json",
+  "html",
+  "htm",
+  "svg",
+  "css",
+  "js",
+  "ts",
+  "py",
+  "yaml",
+  "yml",
+  "csv",
+]);
+
+export class ObsidianVaultBridge implements VaultBridge {
+  constructor(private app: App) {}
+
+  private async ensureParentFolders(path: string): Promise<void> {
+    const normalized = normalizePath(path);
+    const parts = normalized.split("/");
+    parts.pop();
+    let current = "";
+    for (const part of parts) {
+      if (!part) continue;
+      current = current ? `${current}/${part}` : part;
+      const existing = this.app.vault.getAbstractFileByPath(current);
+      if (!existing) {
+        await this.app.vault.createFolder(current);
+      }
+    }
+  }
+
+  private getOpenMarkdownView(path: string): MarkdownView | null {
+    const normalized = normalizePath(path);
+    const leaves = this.app.workspace.getLeavesOfType("markdown");
+    for (const leaf of leaves) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView && view.file && normalizePath(view.file.path) === normalized) {
+        return view;
+      }
+    }
+    return null;
+  }
+
+  async readFile(path: string): Promise<string | null> {
+    const normalized = normalizePath(path);
+    const openView = this.getOpenMarkdownView(normalized);
+    if (openView) {
+      return openView.editor.getValue();
+    }
+    const file = this.app.vault.getAbstractFileByPath(normalized);
+    if (!(file instanceof TFile)) return null;
+    return this.app.vault.read(file);
+  }
+
+  async writeFile(path: string, content: string): Promise<void> {
+    const normalized = normalizePath(path);
+    const existing = this.app.vault.getAbstractFileByPath(normalized);
+    if (existing instanceof TFile) {
+      await this.app.vault.modify(existing, content);
+      return;
+    }
+    await this.ensureParentFolders(normalized);
+    await this.app.vault.create(normalized, content);
+  }
+
+  /**
+   * Preserves cursor & native Cmd+Z undo stack when the note is currently open in a MarkdownView!
+   */
+  async applyNoteRangeEdits(
+    path: string,
+    ranges: ComputedRangeEdit[],
+    fallbackContent: string,
+  ): Promise<void> {
+    const normalized = normalizePath(path);
+    const openView = this.getOpenMarkdownView(normalized);
+    if (openView && ranges.length > 0) {
+      const editor = openView.editor;
+      for (const r of ranges) {
+        const from = editor.offsetToPos(r.fromOffset);
+        const to = editor.offsetToPos(r.toOffset);
+        editor.replaceRange(r.insertText, from, to);
+      }
+      return;
+    }
+    await this.writeFile(normalized, fallbackContent);
+  }
+
+  async searchVault(query: string, limit: number): Promise<VaultSearchHit[]> {
+    const terms = query
+      .toLowerCase()
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 1);
+    if (terms.length === 0) return [];
+
+    const files = this.app.vault.getMarkdownFiles();
+    const scored: Array<{ score: number; hit: VaultSearchHit }> = [];
+
+    for (const file of files) {
+      const cache = this.app.metadataCache.getFileCache(file);
+      const headings = (cache?.headings ?? []).map((h) => h.heading);
+      const tags = (cache?.tags ?? []).map((t) => t.tag);
+      const titleLower = file.basename.toLowerCase();
+      const headingLower = headings.join(" ").toLowerCase();
+      const tagLower = tags.join(" ").toLowerCase();
+
+      let score = 0;
+      for (const term of terms) {
+        if (titleLower.includes(term)) score += 6;
+        if (headingLower.includes(term)) score += 3;
+        if (tagLower.includes(term)) score += 3;
+      }
+
+      const content = await this.app.vault.cachedRead(file);
+      const contentLower = content.toLowerCase();
+      let firstMatchPos = -1;
+      for (const term of terms) {
+        const idx = contentLower.indexOf(term);
+        if (idx !== -1) {
+          score += 2;
+          if (firstMatchPos === -1 || idx < firstMatchPos) firstMatchPos = idx;
+        }
+      }
+
+      if (score > 0) {
+        const start = Math.max(0, firstMatchPos - 100);
+        const snippet = content
+          .slice(start, start + 360)
+          .replace(/\s+/g, " ")
+          .trim();
+        scored.push({
+          score,
+          hit: {
+            path: file.path,
+            basename: file.basename,
+            headings: headings.slice(0, 8),
+            tags: tags.slice(0, 8),
+            snippet,
+          },
+        });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, Math.max(1, Math.min(limit, 20))).map((s) => s.hit);
+  }
+
+  async getFileContext(path: string): Promise<FileContextInfo | null> {
+    const normalized = normalizePath(path);
+    const file = this.app.vault.getAbstractFileByPath(normalized);
+    if (!(file instanceof TFile)) return null;
+    const ext = file.extension.toLowerCase();
+    const isText = TEXT_EXTENSIONS.has(ext);
+    const content = isText ? await this.app.vault.cachedRead(file) : undefined;
+    return {
+      path: file.path,
+      extension: ext,
+      size: file.stat.size,
+      isText,
+      content: content?.slice(0, 24000),
+    };
+  }
+
+  async refreshCanvasIfOpen(path: string): Promise<void> {
+    const normalized = normalizePath(path);
+    const leaves = this.app.workspace.getLeavesOfType("canvas");
+    for (const leaf of leaves) {
+      const view = leaf.view as unknown as {
+        file?: TFile;
+        canvas?: { setData?: (data: unknown) => void; requestFrame?: () => void };
+      };
+      if (view.file && normalizePath(view.file.path) === normalized && view.canvas?.setData) {
+        const raw = await this.app.vault.read(view.file);
+        try {
+          const parsed = JSON.parse(raw);
+          view.canvas.setData(parsed);
+          view.canvas.requestFrame?.();
+        } catch {
+          // Ignore parse race; Obsidian file watcher will catch up.
+        }
+      }
+    }
+  }
+}

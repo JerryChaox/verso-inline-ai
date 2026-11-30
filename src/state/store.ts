@@ -1,0 +1,341 @@
+import {
+  ActivityEntry,
+  ActivityStatus,
+  CommentThread,
+  DEFAULT_SETTINGS,
+  PendingSuggestion,
+  PersistedData,
+  TaskTarget,
+  VersoSettings,
+} from "../types";
+
+export interface QueuedWakeupEvent {
+  eventId: string;
+  targetPath: string;
+  triggerCommentId: string;
+  createdAt: number;
+}
+
+type StoreListener = () => void;
+
+interface Waiter {
+  resolve: (events: QueuedWakeupEvent[]) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export function createId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  const ts = Date.now().toString(36);
+  return `${prefix}_${ts}_${rand}`;
+}
+
+export class VersoStore {
+  settings: VersoSettings;
+  threads: CommentThread[] = [];
+  suggestions: PendingSuggestion[] = [];
+  activities: ActivityEntry[] = [];
+
+  private listeners = new Set<StoreListener>();
+  private externalQueue: QueuedWakeupEvent[] = [];
+  private externalWaiters: Waiter[] = [];
+  private persistFn: (data: PersistedData) => Promise<void>;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    initial: Partial<PersistedData> | null,
+    persistFn: (data: PersistedData) => Promise<void>,
+  ) {
+    this.persistFn = persistFn;
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      ...(initial?.settings ?? {}),
+    };
+    this.threads = Array.isArray(initial?.threads) ? initial.threads : [];
+    this.suggestions = Array.isArray(initial?.suggestions) ? initial.suggestions : [];
+    this.activities = Array.isArray(initial?.activities) ? initial.activities.slice(-200) : [];
+  }
+
+  subscribe(listener: StoreListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch (err) {
+        console.error("[obsidian-verso] store listener error:", err);
+      }
+    }
+    this.scheduleSave();
+  }
+
+  private scheduleSave(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushSave();
+    }, 200);
+  }
+
+  async flushSave(): Promise<void> {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    await this.persistFn({
+      settings: this.settings,
+      threads: this.threads,
+      suggestions: this.suggestions,
+      activities: this.activities.slice(-200),
+    });
+  }
+
+  updateSettings(patch: Partial<VersoSettings>): void {
+    this.settings = { ...this.settings, ...patch };
+    this.emit();
+  }
+
+  createThread(target: TaskTarget, instruction: string): CommentThread {
+    const now = Date.now();
+    const thread: CommentThread = {
+      id: createId("cmt"),
+      target,
+      status: "working",
+      messages: [
+        {
+          id: createId("msg"),
+          author: "human",
+          text: instruction.trim(),
+          createdAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.threads.push(thread);
+    this.emit();
+    return thread;
+  }
+
+  getThread(commentId: string): CommentThread | undefined {
+    return this.threads.find((t) => t.id === commentId);
+  }
+
+  getThreadsForPath(path: string, includeResolved = false): CommentThread[] {
+    return this.threads.filter(
+      (t) => t.target.path === path && (includeResolved || t.status !== "resolved"),
+    );
+  }
+
+  /**
+   * Anti-loop state machine (Rule 6):
+   * Returns unresolved threads whose LAST message is from a human author.
+   * Any thread whose last message is from "ai" awaits human reply and is skipped.
+   */
+  getActionableHumanThreads(path?: string): CommentThread[] {
+    return this.threads.filter((t) => {
+      if (path && t.target.path !== path) return false;
+      if (t.status === "resolved") return false;
+      const last = t.messages[t.messages.length - 1];
+      return Boolean(last && last.author === "human");
+    });
+  }
+
+  appendHumanReply(commentId: string, text: string): CommentThread | null {
+    const thread = this.getThread(commentId);
+    if (!thread) return null;
+    const now = Date.now();
+    thread.messages.push({
+      id: createId("msg"),
+      author: "human",
+      text: text.trim(),
+      createdAt: now,
+    });
+    thread.status = "working";
+    thread.updatedAt = now;
+    this.emit();
+    return thread;
+  }
+
+  appendAiReply(commentId: string, text: string, resolve: boolean): CommentThread | null {
+    const thread = this.getThread(commentId);
+    if (!thread) return null;
+    const now = Date.now();
+    thread.messages.push({
+      id: createId("msg"),
+      author: "ai",
+      text: text.trim(),
+      createdAt: now,
+    });
+    thread.status = resolve ? "resolved" : "awaiting_human";
+    thread.updatedAt = now;
+    this.emit();
+    return thread;
+  }
+
+  setThreadStatus(commentId: string, status: CommentThread["status"]): void {
+    const thread = this.getThread(commentId);
+    if (!thread) return;
+    thread.status = status;
+    if (status !== "working") thread.progressLabel = undefined;
+    thread.updatedAt = Date.now();
+    this.emit();
+  }
+
+  setWorkingProgressForPath(path: string, progressLabel: string): void {
+    let changed = false;
+    for (const thread of this.threads) {
+      if (thread.target.path === path && thread.status === "working") {
+        thread.progressLabel = progressLabel;
+        thread.updatedAt = Date.now();
+        changed = true;
+      }
+    }
+    if (changed) this.emit();
+  }
+
+  resolveThread(commentId: string): void {
+    this.setThreadStatus(commentId, "resolved");
+  }
+
+  createSuggestion(input: {
+    notePath: string;
+    commentId?: string;
+    targetText: string;
+    replacementText: string;
+    rationale?: string;
+  }): PendingSuggestion {
+    const suggestion: PendingSuggestion = {
+      id: createId("sug"),
+      notePath: input.notePath,
+      commentId: input.commentId,
+      targetText: input.targetText,
+      replacementText: input.replacementText,
+      rationale: input.rationale,
+      status: "pending",
+      createdAt: Date.now(),
+    };
+    this.suggestions.push(suggestion);
+    this.emit();
+    return suggestion;
+  }
+
+  getSuggestion(suggestionId: string): PendingSuggestion | undefined {
+    return this.suggestions.find((s) => s.id === suggestionId);
+  }
+
+  getPendingSuggestions(notePath?: string): PendingSuggestion[] {
+    return this.suggestions.filter(
+      (s) => s.status === "pending" && (!notePath || s.notePath === notePath),
+    );
+  }
+
+  setSuggestionStatus(suggestionId: string, status: PendingSuggestion["status"]): void {
+    const suggestion = this.getSuggestion(suggestionId);
+    if (!suggestion) return;
+    suggestion.status = status;
+    this.emit();
+  }
+
+  addActivity(
+    targetPath: string,
+    summary: string,
+    status: ActivityStatus,
+    commentId?: string,
+  ): ActivityEntry {
+    const entry: ActivityEntry = {
+      id: createId("act"),
+      timestamp: Date.now(),
+      targetPath,
+      commentId,
+      summary,
+      status,
+    };
+    this.activities.push(entry);
+    if (this.activities.length > 200) {
+      this.activities = this.activities.slice(-200);
+    }
+    this.emit();
+    return entry;
+  }
+
+  clearCompletedActivities(): void {
+    this.activities = this.activities.filter(
+      (a) => a.status === "queued" || a.status === "running",
+    );
+    this.emit();
+  }
+
+  enqueueExternalWakeup(targetPath: string, triggerCommentId: string): QueuedWakeupEvent {
+    const ev: QueuedWakeupEvent = {
+      eventId: createId("evt"),
+      targetPath,
+      triggerCommentId,
+      createdAt: Date.now(),
+    };
+    if (this.externalWaiters.length > 0) {
+      const waiter = this.externalWaiters.shift()!;
+      clearTimeout(waiter.timer);
+      waiter.resolve([ev]);
+    } else {
+      this.externalQueue.push(ev);
+    }
+    return ev;
+  }
+
+  getExternalQueueSize(): number {
+    return this.externalQueue.length;
+  }
+
+  /**
+   * Long-polling hook for external MCP agents (`verso_wait_for_tasks`).
+   * Returns immediately if queued events or actionable human threads exist,
+   * otherwise waits up to timeoutMs for the next human trigger.
+   */
+  waitForExternalTasks(timeoutMs: number): Promise<QueuedWakeupEvent[]> {
+    if (this.externalQueue.length > 0) {
+      const batch = this.externalQueue.splice(0, this.externalQueue.length);
+      return Promise.resolve(batch);
+    }
+
+    // Also pick up any persisted actionable human threads that haven't been answered yet
+    const actionable = this.getActionableHumanThreads();
+    if (actionable.length > 0) {
+      const seenPaths = new Set<string>();
+      const synthetic: QueuedWakeupEvent[] = [];
+      for (const thread of actionable) {
+        if (!seenPaths.has(thread.target.path)) {
+          seenPaths.add(thread.target.path);
+          synthetic.push({
+            eventId: createId("evt"),
+            targetPath: thread.target.path,
+            triggerCommentId: thread.id,
+            createdAt: thread.updatedAt,
+          });
+        }
+      }
+      return Promise.resolve(synthetic);
+    }
+
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const idx = this.externalWaiters.findIndex((w) => w.timer === timer);
+        if (idx >= 0) this.externalWaiters.splice(idx, 1);
+        resolve([]);
+      }, Math.max(1000, Math.min(timeoutMs, 120_000)));
+      this.externalWaiters.push({ resolve, timer });
+    });
+  }
+
+  disposeWaiters(): void {
+    while (this.externalWaiters.length > 0) {
+      const waiter = this.externalWaiters.shift()!;
+      clearTimeout(waiter.timer);
+      waiter.resolve([]);
+    }
+  }
+}

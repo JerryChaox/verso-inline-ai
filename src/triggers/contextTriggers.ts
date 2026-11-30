@@ -1,0 +1,467 @@
+import {
+  App,
+  MarkdownView,
+  Menu,
+  Notice,
+  Plugin,
+  TAbstractFile,
+  TFile,
+  normalizePath,
+} from "obsidian";
+import { VersoStore } from "../state/store";
+import { TaskTarget } from "../types";
+import { VersoPromptModal } from "./promptModal";
+
+interface ObsidianCanvasNodeHandle {
+  id: string;
+  text?: string;
+  file?: TFile;
+  unknownData?: { type?: string; text?: string; file?: string };
+}
+
+interface ObsidianCanvasInstance {
+  selection?: Set<ObsidianCanvasNodeHandle>;
+  view?: { file?: TFile };
+}
+
+export interface ContextTriggerHandlers {
+  onDispatchTask: (target: TaskTarget, instruction: string) => Promise<void>;
+  ensureCompanionNote: (sourcePath: string, heading: string) => Promise<string>;
+}
+
+export class VersoContextTriggers {
+  private floatingBtn: HTMLButtonElement | null = null;
+
+  constructor(
+    private plugin: Plugin,
+    private app: App,
+    private store: VersoStore,
+    private handlers: ContextTriggerHandlers,
+  ) {}
+
+  registerAll(): void {
+    // 1. Markdown editor context menu (selection or cursor line)
+    this.plugin.registerEvent(
+      this.app.workspace.on("editor-menu", (menu: Menu, editor, info) => {
+        const file = info.file;
+        if (!file) return;
+        const selection = editor.getSelection().trim();
+        const cursorLine = editor.getCursor().line;
+        const lineText = editor.getLine(cursorLine).trim();
+        const anchorText = selection || lineText;
+
+        menu.addItem((item) => {
+          item
+            .setTitle(selection ? "✦ @ Ask Verso Agent (selection)" : "✦ @ Ask Verso Agent")
+            .setIcon("sparkles")
+            .onClick(() => {
+              this.openPromptModal(
+                {
+                  kind: "markdown",
+                  path: file.path,
+                  anchorText: anchorText || undefined,
+                  lineNumber: cursorLine,
+                },
+                selection
+                  ? `Markdown Selection · ${file.basename}`
+                  : `Markdown Note · ${file.basename}`,
+                anchorText || undefined,
+              );
+            });
+        });
+      }),
+    );
+
+    // 2. Canvas single-node, marquee multi-selection, and edge context menus
+    const ws = this.app.workspace as unknown as {
+      on: (name: string, cb: (...args: unknown[]) => void) => ReturnType<App["workspace"]["on"]>;
+    };
+
+    this.plugin.registerEvent(
+      ws.on("canvas:node-menu", (menuArg, nodeArg) => {
+        const menu = menuArg as Menu;
+        const node = nodeArg as ObsidianCanvasNodeHandle | undefined;
+        const canvasFile = this.getActiveCanvasFile();
+        if (!canvasFile || !node?.id) return;
+
+        menu.addItem((item) => {
+          item
+            .setTitle("✦ @ Ask Verso Agent (this card)")
+            .setIcon("sparkles")
+            .onClick(() => {
+              const preview = node.text ?? node.file?.path ?? node.unknownData?.text ?? node.id;
+              this.openPromptModal(
+                {
+                  kind: "canvas",
+                  path: canvasFile.path,
+                  selectedNodeIds: [node.id],
+                },
+                `Canvas Card · ${canvasFile.basename}`,
+                preview,
+              );
+            });
+        });
+      }),
+    );
+
+    this.plugin.registerEvent(
+      ws.on("canvas:selection-menu", (menuArg, canvasArg) => {
+        const menu = menuArg as Menu;
+        const canvas = canvasArg as ObsidianCanvasInstance | undefined;
+        const canvasFile = canvas?.view?.file ?? this.getActiveCanvasFile();
+        if (!canvasFile) return;
+
+        const selectedIds = this.extractSelectedNodeIds(canvas);
+        if (selectedIds.length === 0) return;
+
+        menu.addItem((item) => {
+          item
+            .setTitle(`✦ @ Ask Verso Agent (${selectedIds.length} cards)`)
+            .setIcon("sparkles")
+            .onClick(() => {
+              this.openPromptModal(
+                {
+                  kind: "canvas",
+                  path: canvasFile.path,
+                  selectedNodeIds: selectedIds,
+                },
+                `Canvas Selection · ${selectedIds.length} cards`,
+                `Selected node IDs: ${selectedIds.join(", ")}`,
+              );
+            });
+        });
+      }),
+    );
+
+    this.plugin.registerEvent(
+      ws.on("canvas:edge-menu", (menuArg, edgeArg) => {
+        const menu = menuArg as Menu;
+        const edge = edgeArg as { id?: string } | undefined;
+        const canvasFile = this.getActiveCanvasFile();
+        if (!canvasFile || !edge?.id) return;
+
+        menu.addItem((item) => {
+          item
+            .setTitle("✦ @ Ask Verso Agent (this edge)")
+            .setIcon("sparkles")
+            .onClick(() => {
+              this.openPromptModal(
+                {
+                  kind: "canvas",
+                  path: canvasFile.path,
+                  selectedEdgeIds: [edge.id!],
+                },
+                `Canvas Edge · ${canvasFile.basename}`,
+                `Edge ID: ${edge.id}`,
+              );
+            });
+        });
+      }),
+    );
+
+    // 3. File Explorer single & multi-file context menu
+    this.plugin.registerEvent(
+      this.app.workspace.on("file-menu", (menu: Menu, file: TAbstractFile) => {
+        menu.addItem((item) => {
+          item
+            .setTitle("✦ @ Ask Verso Agent")
+            .setIcon("sparkles")
+            .onClick(() => {
+              void this.triggerForFiles([file]);
+            });
+        });
+      }),
+    );
+
+    this.plugin.registerEvent(
+      this.app.workspace.on("files-menu", (menu: Menu, files: TAbstractFile[]) => {
+        if (!files || files.length === 0) return;
+        menu.addItem((item) => {
+          item
+            .setTitle(`✦ @ Ask Verso Agent (${files.length} items)`)
+            .setIcon("sparkles")
+            .onClick(() => {
+              void this.triggerForFiles(files);
+            });
+        });
+      }),
+    );
+
+    // 4. Floating selection pill for Reading View & PDF Viewer
+    this.plugin.registerDomEvent(document, "mouseup", (ev: MouseEvent) => {
+      if (this.floatingBtn && ev.target === this.floatingBtn) return;
+      setTimeout(() => this.maybeShowSelectionPill(ev), 10);
+    });
+
+    this.plugin.registerDomEvent(document, "mousedown", (ev: MouseEvent) => {
+      if (this.floatingBtn && ev.target !== this.floatingBtn) {
+        this.hideFloatingPill();
+      }
+    });
+  }
+
+  /**
+   * Global hotkey entry (`Cmd/Ctrl + Shift + @`): works across Markdown, Reading View,
+   * Canvas marquee selection, and PDF selection!
+   */
+  async triggerFromActiveView(): Promise<void> {
+    const activeLeaf = this.app.workspace.getMostRecentLeaf();
+    if (!activeLeaf) {
+      new Notice("No active view for Verso Agent.");
+      return;
+    }
+
+    const viewType = activeLeaf.view.getViewType();
+
+    // Case A: Canvas
+    if (viewType === "canvas") {
+      const canvasView = activeLeaf.view as unknown as {
+        file?: TFile;
+        canvas?: ObsidianCanvasInstance;
+      };
+      const file = canvasView.file;
+      if (!file) return;
+      const selectedIds = this.extractSelectedNodeIds(canvasView.canvas);
+      this.openPromptModal(
+        {
+          kind: "canvas",
+          path: file.path,
+          selectedNodeIds: selectedIds,
+        },
+        selectedIds.length > 0
+          ? `Canvas · ${selectedIds.length} cards selected`
+          : `Canvas · ${file.basename}`,
+        selectedIds.length > 0
+          ? `Selected nodes: ${selectedIds.join(", ")}`
+          : "Entire canvas in scope",
+      );
+      return;
+    }
+
+    // Case B: PDF Viewer
+    if (viewType === "pdf") {
+      const pdfFile = (activeLeaf.view as unknown as { file?: TFile }).file;
+      if (!pdfFile) return;
+      const sel = window.getSelection();
+      const selectedText = sel?.toString().trim() ?? "";
+      const pageNum = this.detectPdfPageFromSelection(sel) ?? 1;
+      await this.openPdfPrompt(pdfFile, pageNum, selectedText);
+      return;
+    }
+
+    // Case C: Markdown (Live Preview, Source, or Reading View)
+    if (activeLeaf.view instanceof MarkdownView && activeLeaf.view.file) {
+      const view = activeLeaf.view;
+      const file = view.file;
+      if (!file) return;
+      const mode = view.getMode();
+      if (mode === "preview") {
+        const selectedText = window.getSelection()?.toString().trim() ?? "";
+        this.openPromptModal(
+          {
+            kind: "markdown",
+            path: file.path,
+            anchorText: selectedText || undefined,
+          },
+          `Reading View · ${file.basename}`,
+          selectedText || "Whole note",
+        );
+      } else {
+        const editor = view.editor;
+        const selection = editor.getSelection().trim();
+        const cursorLine = editor.getCursor().line;
+        const anchorText = selection || editor.getLine(cursorLine).trim();
+        this.openPromptModal(
+          {
+            kind: "markdown",
+            path: file.path,
+            anchorText: anchorText || undefined,
+            lineNumber: cursorLine,
+          },
+          selection ? `Selection · ${file.basename}` : `Note · ${file.basename}`,
+          anchorText || undefined,
+        );
+      }
+      return;
+    }
+
+    new Notice(`Verso Agent: unsupported view type "${viewType}".`);
+  }
+
+  private async triggerForFiles(files: TAbstractFile[]): Promise<void> {
+    const paths = files.map((f) => f.path);
+    const first = files[0];
+    if (files.length === 1 && first instanceof TFile && first.extension === "canvas") {
+      this.openPromptModal(
+        { kind: "canvas", path: first.path },
+        `Canvas · ${first.basename}`,
+        first.path,
+      );
+      return;
+    }
+
+    let targetNotePath: string;
+    if (files.length === 1 && first instanceof TFile && first.extension === "md") {
+      targetNotePath = first.path;
+    } else {
+      const activeMd = this.app.workspace.getActiveViewOfType(MarkdownView)?.file;
+      targetNotePath =
+        activeMd?.path ??
+        (await this.handlers.ensureCompanionNote(
+          first.path,
+          `Research Notes — ${first.name}`,
+        ));
+    }
+
+    this.openPromptModal(
+      {
+        kind: "files",
+        path: targetNotePath,
+        filePaths: paths,
+      },
+      paths.length === 1 ? `File · ${first.name}` : `${paths.length} Vault Items`,
+      paths.join("\n"),
+    );
+  }
+
+  private async openPdfPrompt(
+    pdfFile: TFile,
+    pageNum: number,
+    selectedText: string,
+  ): Promise<void> {
+    const companionPath = await this.handlers.ensureCompanionNote(
+      pdfFile.path,
+      `${pdfFile.basename} — Research Notes`,
+    );
+    this.openPromptModal(
+      {
+        kind: "pdf",
+        path: companionPath,
+        sourcePdfPath: pdfFile.path,
+        pdfPage: pageNum,
+        anchorText: selectedText || undefined,
+      },
+      `PDF · ${pdfFile.basename} (p.${pageNum}) → ${normalizePath(companionPath)}`,
+      selectedText || `Page ${pageNum} of ${pdfFile.path}`,
+    );
+  }
+
+  private openPromptModal(
+    target: TaskTarget,
+    contextLabel: string,
+    contextPreview?: string,
+  ): void {
+    const modal = new VersoPromptModal(this.app, {
+      target,
+      contextLabel,
+      contextPreview,
+      defaultWriteMode: this.store.settings.defaultWriteMode,
+      engineMode: this.store.settings.engineMode,
+      onSubmit: (instruction, writeMode) => {
+        void this.handlers.onDispatchTask({ ...target, writeMode }, instruction);
+      },
+    });
+    modal.open();
+  }
+
+  private maybeShowSelectionPill(ev: MouseEvent): void {
+    const targetEl = ev.target instanceof HTMLElement ? ev.target : null;
+    if (!targetEl) return;
+
+    const inPdf = Boolean(targetEl.closest(".pdf-viewer, .pdf-container"));
+    const inReading = Boolean(targetEl.closest(".markdown-preview-view"));
+    const inEditor = Boolean(targetEl.closest(".markdown-source-view .cm-content"));
+    if (!inPdf && !inReading && !inEditor) {
+      this.hideFloatingPill();
+      return;
+    }
+
+    const activeLeaf = this.app.workspace.getMostRecentLeaf();
+    if (!activeLeaf) return;
+
+    let selectedText = "";
+    let cursorLine: number | undefined;
+    const domSel = window.getSelection();
+
+    if (inEditor && activeLeaf.view instanceof MarkdownView) {
+      selectedText = activeLeaf.view.editor.getSelection().trim();
+      cursorLine = activeLeaf.view.editor.getCursor("to").line;
+    } else {
+      selectedText = domSel?.toString().trim() ?? "";
+    }
+
+    if (!selectedText || selectedText.length < 2) {
+      this.hideFloatingPill();
+      return;
+    }
+
+    this.hideFloatingPill();
+    const btn = document.createElement("button");
+    btn.className = "verso-floating-trigger";
+    btn.textContent = "✦ @ Ask Agent";
+    btn.style.left = `${Math.min(ev.clientX + 10, window.innerWidth - 150)}px`;
+    btn.style.top = `${Math.max(ev.clientY - 38, 12)}px`;
+
+    btn.addEventListener("click", (clickEv) => {
+      clickEv.preventDefault();
+      clickEv.stopPropagation();
+      this.hideFloatingPill();
+
+      if (inPdf) {
+        const pdfFile = (activeLeaf.view as unknown as { file?: TFile }).file;
+        if (!pdfFile) return;
+        const pageNum = this.detectPdfPageFromSelection(domSel) ?? 1;
+        void this.openPdfPrompt(pdfFile, pageNum, selectedText);
+      } else if (activeLeaf.view instanceof MarkdownView && activeLeaf.view.file) {
+        this.openPromptModal(
+          {
+            kind: "markdown",
+            path: activeLeaf.view.file.path,
+            anchorText: selectedText,
+            lineNumber: cursorLine,
+          },
+          `${inEditor ? "Selection" : "Reading View"} · ${activeLeaf.view.file.basename}`,
+          selectedText,
+        );
+      }
+    });
+
+    document.body.appendChild(btn);
+    this.floatingBtn = btn;
+  }
+
+  hideFloatingPill(): void {
+    if (this.floatingBtn) {
+      this.floatingBtn.remove();
+      this.floatingBtn = null;
+    }
+  }
+
+  private detectPdfPageFromSelection(sel: Selection | null): number | null {
+    if (!sel || sel.rangeCount === 0) return null;
+    const node = sel.anchorNode;
+    const el = node instanceof HTMLElement ? node : node?.parentElement;
+    const pageEl = el?.closest("[data-page-number]");
+    const raw = pageEl?.getAttribute("data-page-number");
+    if (!raw) return null;
+    const n = parseInt(raw, 10);
+    return Number.isNaN(n) ? null : n;
+  }
+
+  private getActiveCanvasFile(): TFile | null {
+    const leaf = this.app.workspace.getMostRecentLeaf();
+    if (!leaf || leaf.view.getViewType() !== "canvas") return null;
+    return (leaf.view as unknown as { file?: TFile }).file ?? null;
+  }
+
+  private extractSelectedNodeIds(canvas: ObsidianCanvasInstance | undefined): string[] {
+    if (!canvas?.selection) return [];
+    const ids: string[] = [];
+    for (const item of canvas.selection) {
+      if (item && typeof item.id === "string") {
+        ids.push(item.id);
+      }
+    }
+    return ids;
+  }
+}

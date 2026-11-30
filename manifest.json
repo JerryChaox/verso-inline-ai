@@ -1,0 +1,11 @@
+{
+  "id": "verso-inline-ai",
+  "name": "Verso Inline AI",
+  "version": "0.1.0",
+  "minAppVersion": "1.6.0",
+  "description": "Document-native @ inline AI editing with rendered diffs, interactive HTML artifacts, and spatial Canvas orchestration.",
+  "author": "JerryChaox",
+  "authorUrl": "https://github.com/JerryChaox",
+  "fundingUrl": "https://verso-cloud-worker.jerrychaox.workers.dev/activate",
+  "isDesktopOnly": true
+}
