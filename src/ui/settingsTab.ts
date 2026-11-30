@@ -30,7 +30,7 @@ export class VersoSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    new Setting(containerEl).setName("Verso Inline AI").setHeading();
+    new Setting(containerEl).setName("Account").setHeading();
 
     // --- 1. Verso Pro Account (Clean Default) ---
     const isActivated = Boolean(this.store.settings.cloudToken.trim());
