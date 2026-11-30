@@ -3,6 +3,30 @@ export type WriteMode = "suggestion" | "direct";
 export type BuiltinProvider = "gemini" | "openai" | "anthropic";
 export type WakeupMode = "wait_for_tasks" | "cli" | "webhook";
 export type TargetKind = "markdown" | "canvas" | "pdf" | "files";
+export type LocalAiKind = "none" | "ollama" | "lmstudio" | "claude" | "codex" | "gemini" | "pi";
+
+export interface DetectedHttpService {
+  id: "ollama" | "lmstudio";
+  name: string;
+  baseUrl: string;
+  apiBaseUrl: string;
+  available: boolean;
+  models: string[];
+}
+
+export interface DetectedCliAgent {
+  id: "claude" | "codex" | "gemini" | "pi";
+  name: string;
+  bin: string;
+  path: string;
+  installed: boolean;
+}
+
+export interface LocalScanResult {
+  scannedAt: number;
+  httpServices: DetectedHttpService[];
+  cliAgents: DetectedCliAgent[];
+}
 
 export const DEFAULT_VERSO_CLOUD_URL = "https://verso-cloud-worker.jerrychaox.workers.dev";
 
@@ -97,6 +121,11 @@ export interface VersoSettings {
   cachedUserEmail: string;
   cachedPlan: string;
   cachedBalanceUsd: number | null;
+  activeLocalAi: LocalAiKind;
+  activeLocalAiLabel: string;
+  ollamaBaseUrl: string;
+  lmStudioBaseUrl: string;
+  lastLocalScan: LocalScanResult | null;
 }
 
 export interface PersistedData {
@@ -131,6 +160,11 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   cachedUserEmail: "",
   cachedPlan: "",
   cachedBalanceUsd: null,
+  activeLocalAi: "none",
+  activeLocalAiLabel: "",
+  ollamaBaseUrl: "http://127.0.0.1:11434",
+  lmStudioBaseUrl: "http://127.0.0.1:1234",
+  lastLocalScan: null,
 };
 
 export interface JsonSchemaProperty {

@@ -9,7 +9,8 @@
 - **Interactive HTML & SVG Artifacts (`verso-artifact`)**: Embed live charts, pricing prototypes, valuation calculators, and interactive quizzes inside notes or Canvas cards in sandboxed auto-resizing iframes.
 - **Spatial Canvas Orchestration**: Select one or more Canvas cards and ask Verso to fan out multi-layer grouped architectures, cluster messy brainstorm notes into labeled groups, audit contradictions with colored edges, or embed interactive widgets right on the board.
 - **PDF & Reading View Support**: Highlight text in a PDF or Reading View to trigger `@ Ask Agent` and write linked summaries back to a companion note with page links.
-- **Flexible Engines**: Works out of the box with **Verso Cloud Pro** (zero API setup), **BYOK** (bring your own Gemini, Anthropic Claude, or OpenAI-compatible API key), or **Local MCP Server** (`http://127.0.0.1:27124/mcp`) for external agents like Pi Agent, Claude Code, or Cursor.
+- **Flexible Engines + One-Click Local AI Detection**: Works out of the box with **Verso Cloud Pro** (zero API setup), **Local AI** (click **Detect local AI** to auto-discover **Ollama**, **LM Studio**, **Claude Code**, **Codex CLI**, **Gemini CLI**, or **Pi Agent** with one-click MCP setup and connection testing), or **BYOK** (Gemini, Claude, DeepSeek, or any OpenAI-compatible API). Switch engines anytime right from the status bar.
+- **Full English & Chinese UI**: Automatically follows your Obsidian interface language across settings, inline diffs, prompts, menus, and status bar.
 
 ## Pricing & Optional Paid Service Disclosure
 

@@ -9,6 +9,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType, keymap } from "@codemirror/view";
 import { App, Component, MarkdownRenderer, editorInfoField } from "obsidian";
+import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread, PendingSuggestion } from "../types";
 import { findInlineDirectiveInLine, isExcludedSyntaxNodeName } from "./inlineDetection";
@@ -32,7 +33,7 @@ class DraftHintWidget extends WidgetType {
   toDOM(): HTMLElement {
     const span = document.createElement("span");
     span.className = "verso-inline-hint";
-    span.textContent = "↵ send to agent · esc cancel";
+    span.textContent = t("inlineDraftHint");
     return span;
   }
 }
@@ -80,7 +81,7 @@ class ClarificationWidget extends WidgetType {
 
     const header = document.createElement("div");
     header.className = "verso-clarification-header";
-    header.textContent = "✦ Verso Agent · Awaiting your reply";
+    header.textContent = t("inlineAwaitingTitle");
     card.appendChild(header);
 
     const lastAi = [...this.thread.messages].reverse().find((m) => m.author === "ai");
@@ -95,7 +96,7 @@ class ClarificationWidget extends WidgetType {
     const input = document.createElement("input");
     input.type = "text";
     input.className = "verso-clarification-input";
-    input.placeholder = "Reply to agent…";
+    input.placeholder = t("inlineReplyPlaceholder");
     input.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
       if (ev.key === "Enter" && input.value.trim()) {
@@ -107,7 +108,7 @@ class ClarificationWidget extends WidgetType {
 
     const sendBtn = document.createElement("button");
     sendBtn.className = "verso-btn verso-btn-primary";
-    sendBtn.textContent = "Reply";
+    sendBtn.textContent = t("inlineReplyBtn");
     sendBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -119,7 +120,7 @@ class ClarificationWidget extends WidgetType {
 
     const resolveBtn = document.createElement("button");
     resolveBtn.className = "verso-btn";
-    resolveBtn.textContent = "Resolve";
+    resolveBtn.textContent = t("inlineResolveBtn");
     resolveBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -161,11 +162,6 @@ function summarizeSourceLine(text: string): string {
   return `${single.slice(0, 44)}…`;
 }
 
-function isChineseContent(suggestion: PendingSuggestion): boolean {
-  const sample = `${suggestion.rationale ?? ""}${suggestion.targetText}${suggestion.replacementText.slice(0, 300)}`;
-  return /[\u4e00-\u9fff]/.test(sample);
-}
-
 class SuggestionDiffWidget extends WidgetType {
   private renderComp: Component | null = null;
 
@@ -190,8 +186,6 @@ class SuggestionDiffWidget extends WidgetType {
     this.renderComp = new Component();
     this.renderComp.load();
 
-    const zh = isChineseContent(this.suggestion);
-
     const wrap = document.createElement("div");
     wrap.className = "verso-suggestion-block verso-suggestion-card";
     wrap.setAttribute("data-suggestion-id", this.suggestion.id);
@@ -204,9 +198,7 @@ class SuggestionDiffWidget extends WidgetType {
     title.className = "verso-suggestion-title";
     title.textContent = this.suggestion.rationale
       ? `✦ ${this.suggestion.rationale}`
-      : zh
-        ? "✦ Verso 建议修改"
-        : "✦ Verso Proposed Edit";
+      : t("diffDefaultTitle");
     bar.appendChild(title);
 
     const actions = document.createElement("div");
@@ -214,7 +206,7 @@ class SuggestionDiffWidget extends WidgetType {
 
     const acceptBtn = document.createElement("button");
     acceptBtn.className = "verso-btn verso-btn-accept";
-    acceptBtn.textContent = zh ? "✓ 接受" : "✓ Accept";
+    acceptBtn.textContent = t("diffAccept");
     acceptBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -223,7 +215,7 @@ class SuggestionDiffWidget extends WidgetType {
 
     const rejectBtn = document.createElement("button");
     rejectBtn.className = "verso-btn verso-btn-reject";
-    rejectBtn.textContent = zh ? "✕ 拒绝" : "✕ Reject";
+    rejectBtn.textContent = t("diffReject");
     rejectBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -251,15 +243,13 @@ class SuggestionDiffWidget extends WidgetType {
 
     const sourceBadge = document.createElement("span");
     sourceBadge.className = "verso-diff-pill verso-diff-pill-source";
-    sourceBadge.textContent = zh ? "原文" : "Original";
+    sourceBadge.textContent = t("diffOriginal");
 
     const sourceSummary = document.createElement("span");
     sourceSummary.className = "verso-diff-source-summary";
     sourceSummary.textContent =
       sourceLineCount > 1
-        ? zh
-          ? `已折叠 ${sourceLineCount} 行 · ${summarizeSourceLine(sourceText)}`
-          : `${sourceLineCount} lines collapsed · ${summarizeSourceLine(sourceText)}`
+        ? `${t("diffExpandOriginal", { count: sourceLineCount })} · ${summarizeSourceLine(sourceText)}`
         : summarizeSourceLine(sourceText);
 
     sourceToggle.appendChild(chevron);
@@ -299,7 +289,7 @@ class SuggestionDiffWidget extends WidgetType {
     proposedMeta.className = "verso-diff-proposed-meta";
     const addedBadge = document.createElement("span");
     addedBadge.className = "verso-diff-pill verso-diff-pill-added";
-    addedBadge.textContent = zh ? "新增渲染预览" : "Proposed Preview";
+    addedBadge.textContent = t("diffAdded");
     proposedMeta.appendChild(addedBadge);
     proposedWrap.appendChild(proposedMeta);
 

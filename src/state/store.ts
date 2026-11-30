@@ -287,6 +287,10 @@ export class VersoStore {
     return ev;
   }
 
+  hasActiveExternalWaiter(): boolean {
+    return this.externalWaiters.length > 0;
+  }
+
   getExternalQueueSize(): number {
     return this.externalQueue.length;
   }

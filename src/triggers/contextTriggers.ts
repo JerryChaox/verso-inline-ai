@@ -8,6 +8,7 @@ import {
   TFile,
   normalizePath,
 } from "obsidian";
+import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { TaskTarget } from "../types";
 import { VersoPromptModal } from "./promptModal";
@@ -52,7 +53,7 @@ export class VersoContextTriggers {
 
         menu.addItem((item) => {
           item
-            .setTitle(selection ? "✦ @ Ask Verso Agent (selection)" : "✦ @ Ask Verso Agent")
+            .setTitle(selection ? t("menuAskSelection") : t("menuAskNote"))
             .setIcon("sparkles")
             .onClick(() => {
               this.openPromptModal(
@@ -63,8 +64,8 @@ export class VersoContextTriggers {
                   lineNumber: cursorLine,
                 },
                 selection
-                  ? `Markdown Selection · ${file.basename}`
-                  : `Markdown Note · ${file.basename}`,
+                  ? t("ctxMarkdownSelection", { name: file.basename })
+                  : t("ctxMarkdownNote", { name: file.basename }),
                 anchorText || undefined,
               );
             });
@@ -86,7 +87,7 @@ export class VersoContextTriggers {
 
         menu.addItem((item) => {
           item
-            .setTitle("✦ @ Ask Verso Agent (this card)")
+            .setTitle(t("menuAskCard"))
             .setIcon("sparkles")
             .onClick(() => {
               const preview = node.text ?? node.file?.path ?? node.unknownData?.text ?? node.id;
@@ -96,7 +97,7 @@ export class VersoContextTriggers {
                   path: canvasFile.path,
                   selectedNodeIds: [node.id],
                 },
-                `Canvas Card · ${canvasFile.basename}`,
+                t("ctxCanvasCard", { name: canvasFile.basename }),
                 preview,
               );
             });
@@ -116,7 +117,7 @@ export class VersoContextTriggers {
 
         menu.addItem((item) => {
           item
-            .setTitle(`✦ @ Ask Verso Agent (${selectedIds.length} cards)`)
+            .setTitle(t("menuAskCards", { count: selectedIds.length }))
             .setIcon("sparkles")
             .onClick(() => {
               this.openPromptModal(
@@ -125,7 +126,7 @@ export class VersoContextTriggers {
                   path: canvasFile.path,
                   selectedNodeIds: selectedIds,
                 },
-                `Canvas Selection · ${selectedIds.length} cards`,
+                t("ctxCanvasSelection", { count: selectedIds.length }),
                 `Selected node IDs: ${selectedIds.join(", ")}`,
               );
             });
@@ -142,7 +143,7 @@ export class VersoContextTriggers {
 
         menu.addItem((item) => {
           item
-            .setTitle("✦ @ Ask Verso Agent (this edge)")
+            .setTitle(t("menuAskEdge"))
             .setIcon("sparkles")
             .onClick(() => {
               this.openPromptModal(
@@ -151,7 +152,7 @@ export class VersoContextTriggers {
                   path: canvasFile.path,
                   selectedEdgeIds: [edge.id!],
                 },
-                `Canvas Edge · ${canvasFile.basename}`,
+                t("ctxCanvasEdge", { name: canvasFile.basename }),
                 `Edge ID: ${edge.id}`,
               );
             });
@@ -164,7 +165,7 @@ export class VersoContextTriggers {
       this.app.workspace.on("file-menu", (menu: Menu, file: TAbstractFile) => {
         menu.addItem((item) => {
           item
-            .setTitle("✦ @ Ask Verso Agent")
+            .setTitle(t("menuAskNote"))
             .setIcon("sparkles")
             .onClick(() => {
               void this.triggerForFiles([file]);
@@ -178,7 +179,7 @@ export class VersoContextTriggers {
         if (!files || files.length === 0) return;
         menu.addItem((item) => {
           item
-            .setTitle(`✦ @ Ask Verso Agent (${files.length} items)`)
+            .setTitle(t("menuAskItems", { count: files.length }))
             .setIcon("sparkles")
             .onClick(() => {
               void this.triggerForFiles(files);
@@ -398,7 +399,7 @@ export class VersoContextTriggers {
     this.hideFloatingPill();
     const btn = document.createElement("button");
     btn.className = "verso-floating-trigger";
-    btn.textContent = "✦ @ Ask Agent";
+    btn.textContent = t("floatingAskBtn");
     btn.style.left = `${Math.min(ev.clientX + 10, window.innerWidth - 150)}px`;
     btn.style.top = `${Math.max(ev.clientY - 38, 12)}px`;
 

@@ -1,17 +1,49 @@
 import { EditorView } from "@codemirror/view";
-import { execFile } from "node:child_process";
-import { MarkdownView, Notice, Plugin, normalizePath, requestUrl } from "obsidian";
+import { MarkdownView, Menu, Notice, Plugin, normalizePath, requestUrl } from "obsidian";
 import { VersoToolExecutor } from "./core/tools";
 import { ObsidianVaultBridge } from "./core/vaultBridge";
 import { registerVersoArtifactProcessor } from "./editor/artifactProcessor";
 import { createVersoInlineExtension, versoRefreshEffect } from "./editor/inlineExtension";
 import { BuiltinAgentRunner } from "./engine/builtinRunner";
 import { VersoTaskCoordinator } from "./engine/coordinator";
+import {
+  ConnectionTestResult,
+  HttpProbeFn,
+  registerLocalCliMcp,
+  scanLocalAiEnvironment,
+  testLocalCliConnection,
+  testLocalLlmConnection,
+} from "./engine/localDetector";
 import { VersoMcpServer } from "./engine/mcpServer";
+import { t } from "./i18n";
 import { VersoStore } from "./state/store";
 import { VersoContextTriggers } from "./triggers/contextTriggers";
-import { DEFAULT_VERSO_CLOUD_URL, PersistedData, TaskTarget } from "./types";
+import {
+  DEFAULT_VERSO_CLOUD_URL,
+  DetectedCliAgent,
+  DetectedHttpService,
+  LocalScanResult,
+  PersistedData,
+  TaskTarget,
+} from "./types";
 import { VersoSettingTab } from "./ui/settingsTab";
+
+function createObsidianHttpProbe(): HttpProbeFn {
+  return async (url: string) => {
+    try {
+      const res = await requestUrl({ url, method: "GET", throw: false });
+      let parsed: unknown = null;
+      try {
+        parsed = res.json;
+      } catch {
+        parsed = null;
+      }
+      return { status: res.status, json: parsed };
+    } catch {
+      return null;
+    }
+  };
+}
 
 export default class ObsidianVersoPlugin extends Plugin {
   store!: VersoStore;
@@ -23,6 +55,7 @@ export default class ObsidianVersoPlugin extends Plugin {
   triggers!: VersoContextTriggers;
   private statusBarEl: HTMLElement | null = null;
   private unsubscribeStore: (() => void) | null = null;
+  private httpProbe: HttpProbeFn = createObsidianHttpProbe();
 
   async onload(): Promise<void> {
     const saved = (await this.loadData()) as Partial<PersistedData> | null;
@@ -33,7 +66,19 @@ export default class ObsidianVersoPlugin extends Plugin {
     this.vaultBridge = new ObsidianVaultBridge(this.app);
     this.toolExecutor = new VersoToolExecutor(this.store, this.vaultBridge);
     this.builtinRunner = new BuiltinAgentRunner(this.store, this.toolExecutor);
-    this.mcpServer = new VersoMcpServer(this.store, this.toolExecutor);
+    this.mcpServer = new VersoMcpServer(this.store, this.toolExecutor, {
+      onNotice: (message) => new Notice(message),
+      postWebhook: async (url, body) => {
+        const res = await requestUrl({
+          url,
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          throw: false,
+        });
+        return { ok: res.status >= 200 && res.status < 300, status: res.status };
+      },
+    });
     this.coordinator = new VersoTaskCoordinator(
       this.store,
       this.builtinRunner,
@@ -44,7 +89,7 @@ export default class ObsidianVersoPlugin extends Plugin {
     this.registerEditorExtension(
       createVersoInlineExtension(this.app, this.store, {
         onSubmitDirective: ({ notePath, anchorText, instruction, lineNumber }) => {
-          new Notice("Sent to Verso Agent");
+          new Notice(t("noticeSent"));
           void this.coordinator.submitNewTask(
             {
               kind: "markdown",
@@ -79,7 +124,7 @@ export default class ObsidianVersoPlugin extends Plugin {
     // 3. Register Canvas, PDF, Reading View, and File Explorer triggers
     this.triggers = new VersoContextTriggers(this, this.app, this.store, {
       onDispatchTask: async (target: TaskTarget, instruction: string) => {
-        new Notice("Sent to Verso Agent");
+        new Notice(t("noticeSent"));
         await this.coordinator.submitNewTask(target, instruction);
       },
       ensureCompanionNote: async (sourcePath: string, heading: string) => {
@@ -102,14 +147,18 @@ export default class ObsidianVersoPlugin extends Plugin {
     });
     this.triggers.registerAll();
 
-    // 4. Minimal status bar pill (only shows working state or compact Pro status)
+    // 4. Clickable status bar pill with native Obsidian Quick Switcher menu
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass("verso-statusbar-pill");
+    this.statusBarEl.setAttr("aria-label", t("statusSwitchTitle"));
+    this.registerDomEvent(this.statusBarEl, "click", (ev: MouseEvent) => {
+      this.openQuickSwitcherMenu(ev);
+    });
 
     // 5. Commands
     this.addCommand({
       id: "ask-agent",
-      name: "@ Ask Verso Agent (active note, selection, Canvas, or PDF)",
+      name: t("cmdAskAgent"),
       callback: () => {
         void this.triggers.triggerFromActiveView();
       },
@@ -117,7 +166,7 @@ export default class ObsidianVersoPlugin extends Plugin {
 
     this.addCommand({
       id: "accept-all-suggestions",
-      name: "Accept all pending Verso suggestions in current note",
+      name: t("cmdAcceptAll"),
       callback: async () => {
         const file = this.app.workspace.getActiveViewOfType(MarkdownView)?.file;
         if (!file) return;
@@ -125,13 +174,13 @@ export default class ObsidianVersoPlugin extends Plugin {
         for (const s of pending) {
           await this.toolExecutor.reviewSuggestion(s.id, "accept");
         }
-        new Notice(`Accepted ${pending.length} Verso suggestion(s).`);
+        new Notice(t("noticeAccepted", { count: pending.length }));
       },
     });
 
     this.addCommand({
       id: "reject-all-suggestions",
-      name: "Reject all pending Verso suggestions in current note",
+      name: t("cmdRejectAll"),
       callback: async () => {
         const file = this.app.workspace.getActiveViewOfType(MarkdownView)?.file;
         if (!file) return;
@@ -139,44 +188,53 @@ export default class ObsidianVersoPlugin extends Plugin {
         for (const s of pending) {
           await this.toolExecutor.reviewSuggestion(s.id, "reject");
         }
-        new Notice(`Rejected ${pending.length} Verso suggestion(s).`);
+        new Notice(t("noticeRejected", { count: pending.length }));
       },
     });
 
-    // 7. Register obsidian://verso-auth deep link for zero-config paid activation
+    // 6. Register obsidian://verso-auth deep link for zero-config paid activation
     this.registerObsidianProtocolHandler("verso-auth", async (params) => {
       const token = (params.token ?? "").trim();
       const cloudUrl = (params.cloud ?? "").trim();
       if (!token) {
-        new Notice("Verso Pro activation link is missing a token.");
+        new Notice(t("noticeMissingToken"));
         return;
       }
       await this.activateVersoCloud(token, cloudUrl || undefined);
     });
 
-    // 8. Settings tab
+    // 7. Settings tab
     this.addSettingTab(
       new VersoSettingTab(this.app, this, this.store, this.mcpServer, {
         onActivateCloud: (token, cloudUrl) => this.activateVersoCloud(token, cloudUrl),
         onRefreshCloudBalance: () => this.refreshCloudBalance(),
         onSignOutCloud: () => this.signOutVersoCloud(),
-        onSyncPiMcp: () => this.syncPiAgentMcp(),
+        onUseCloud: () => this.useVersoCloud(),
+        onUseByok: () => this.useByok(),
+        onScanLocalAi: () => this.scanLocalAi(),
+        onUseLocalLlm: (svc, model) => this.useLocalLlm(svc, model),
+        onConnectLocalCli: (agent) => this.connectLocalCli(agent),
+        onTestActiveLocal: () => this.testActiveLocal(),
+        getActiveEngineSummary: () => this.getActiveEngineSummary(),
       }),
     );
 
-    // 9. Refresh open CM6 editors & status bar whenever store changes
+    // 8. Refresh open CM6 editors & status bar whenever store changes
     this.unsubscribeStore = this.store.subscribe(() => {
       this.refreshOpenEditors();
       this.updateStatusBar();
     });
 
-    // 10. Start Local MCP Server if enabled
+    // 9. Start Local MCP Server if enabled
     if (this.store.settings.mcpEnabled) {
       try {
         await this.mcpServer.start();
       } catch (err) {
         new Notice(
-          `Verso MCP failed to bind :${this.store.settings.mcpPort}: ${err instanceof Error ? err.message : String(err)}`,
+          t("noticeMcpBindFail", {
+            port: this.store.settings.mcpPort,
+            error: err instanceof Error ? err.message : String(err),
+          }),
         );
       }
     }
@@ -199,7 +257,7 @@ export default class ObsidianVersoPlugin extends Plugin {
         throw: false,
       });
       if (res.status !== 200) {
-        new Notice(`Verso Pro activation failed (HTTP ${res.status}). Check your token.`);
+        new Notice(t("noticeActivateFailed", { status: res.status }));
         return false;
       }
       const json = res.json as {
@@ -209,9 +267,11 @@ export default class ObsidianVersoPlugin extends Plugin {
       const plan = json.user?.plan ?? "pro";
       const balanceUsd = typeof json.user?.balanceUsd === "number" ? json.user.balanceUsd : 0;
 
-      // Zero-config paid default: automatically switch to Verso Cloud mode!
       this.store.updateSettings({
         engineMode: "verso_cloud",
+        activeLocalAi: "none",
+        activeLocalAiLabel: "",
+        preferPiAgentOnCloud: false,
         cloudWorkerUrl: cloudUrl,
         cloudToken: token.trim(),
         cachedUserEmail: email,
@@ -219,19 +279,20 @@ export default class ObsidianVersoPlugin extends Plugin {
         cachedBalanceUsd: balanceUsd,
       });
 
-      if (this.store.settings.preferPiAgentOnCloud) {
-        await this.syncPiAgentMcp();
-      }
-
       const statusMsg =
         plan === "unlimited_pro"
-          ? `✓ Verso Pro 无限量已激活 (${email || "Pro"})`
-          : `✓ Verso Pro activated (${email || plan} · $${balanceUsd.toFixed(2)} balance)`;
+          ? t("noticeActivateOkUnlimited", { email: email || "Pro" })
+          : t("noticeActivateOkBalance", {
+              email: email || plan,
+              balance: balanceUsd.toFixed(2),
+            });
       new Notice(statusMsg);
       return true;
     } catch (err) {
       new Notice(
-        `Verso Pro activation error: ${err instanceof Error ? err.message : String(err)}`,
+        t("noticeActivateError", {
+          error: err instanceof Error ? err.message : String(err),
+        }),
       );
       return false;
     }
@@ -250,52 +311,191 @@ export default class ObsidianVersoPlugin extends Plugin {
       cachedPlan: "",
       cachedBalanceUsd: null,
       engineMode: "builtin",
+      activeLocalAi: "none",
+      activeLocalAiLabel: "",
     });
-    new Notice("Signed out of Verso Cloud.");
+    new Notice(t("noticeSignedOut"));
   }
 
-  async syncPiAgentMcp(): Promise<void> {
-    const localMcp = this.mcpServer.getEndpointUrl();
-    const cloudBase = (this.store.settings.cloudWorkerUrl || DEFAULT_VERSO_CLOUD_URL).replace(
-      /\/+$/,
-      "",
-    );
-    const runPi = (args: string[]) =>
-      new Promise<void>((resolve) => {
-        execFile("/opt/homebrew/bin/pi", args, { env: process.env }, () => resolve());
-      });
-
-    await runPi([
-      "mcp",
-      "add",
-      "obsidian-verso",
-      "--url",
-      localMcp,
-      "--exposure",
-      "direct",
-      "--description",
-      "Obsidian Verso live note & canvas collaboration tools",
-    ]);
-    await runPi([
-      "mcp",
-      "add",
-      "verso-cloud",
-      "--url",
-      `${cloudBase}/mcp`,
-      "--bearer-token-env-var",
-      "VERSO_CLOUD_TOKEN",
-      "--exposure",
-      "direct",
-      "--description",
-      "Verso Cloud research tools (arXiv, web search, PDF vision, R2 artifacts)",
-    ]);
+  useVersoCloud(): void {
     this.store.updateSettings({
+      engineMode: "verso_cloud",
+      activeLocalAi: "none",
+      activeLocalAiLabel: "",
+      preferPiAgentOnCloud: false,
+    });
+  }
+
+  useByok(): void {
+    this.store.updateSettings({
+      engineMode: "builtin",
+      activeLocalAi: "none",
+      activeLocalAiLabel: "",
+      preferPiAgentOnCloud: false,
+    });
+  }
+
+  async scanLocalAi(): Promise<LocalScanResult> {
+    const result = await scanLocalAiEnvironment({
+      ollamaBaseUrl: this.store.settings.ollamaBaseUrl,
+      lmStudioBaseUrl: this.store.settings.lmStudioBaseUrl,
+      probeFn: this.httpProbe,
+    });
+    this.store.updateSettings({ lastLocalScan: result });
+    return result;
+  }
+
+  useLocalLlm(service: DetectedHttpService, model: string): void {
+    this.store.updateSettings({
+      engineMode: "builtin",
+      builtinProvider: "openai",
+      apiBaseUrl: service.apiBaseUrl,
+      apiKey: "",
+      model,
+      activeLocalAi: service.id,
+      activeLocalAiLabel: service.name,
+      preferPiAgentOnCloud: false,
+    });
+    new Notice(t("noticeLocalLlmSwitched", { name: service.name, model }));
+  }
+
+  async connectLocalCli(agent: DetectedCliAgent): Promise<boolean> {
+    if (!this.store.settings.mcpEnabled || !this.mcpServer.isRunning()) {
+      this.store.updateSettings({ mcpEnabled: true });
+      try {
+        await this.mcpServer.start();
+      } catch (err) {
+        new Notice(
+          t("noticeMcpBindFail", {
+            port: this.store.settings.mcpPort,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return false;
+      }
+    }
+
+    const reg = await registerLocalCliMcp(
+      agent,
+      this.mcpServer.getEndpointUrl(),
+      this.store.settings.mcpAuthToken,
+    );
+
+    this.store.updateSettings({
+      engineMode: "external_mcp",
       wakeupMode: "cli",
       mcpEnabled: true,
-      cliCommandTemplate:
-        '/opt/homebrew/bin/pi --print --session-id "verso-{{slug}}" --model "{{model}}" "{{prompt}}"',
+      preferPiAgentOnCloud: false,
+      activeLocalAi: agent.id,
+      activeLocalAiLabel: agent.name,
+      cliCommandTemplate: reg.commandTemplate,
     });
-    new Notice("Synced obsidian-verso + verso-cloud MCP servers into Pi Agent.");
+
+    if (reg.ok) {
+      new Notice(t("noticeConnectOk", { name: agent.name, port: this.store.settings.mcpPort }));
+    } else {
+      new Notice(t("noticeConnectWarn", { name: agent.name, detail: reg.detail }));
+    }
+    return reg.ok;
+  }
+
+  async testActiveLocal(): Promise<ConnectionTestResult> {
+    const s = this.store.settings;
+    if (s.activeLocalAi === "ollama") {
+      return testLocalLlmConnection("ollama", s.ollamaBaseUrl, this.httpProbe);
+    }
+    if (s.activeLocalAi === "lmstudio") {
+      return testLocalLlmConnection("lmstudio", s.lmStudioBaseUrl, this.httpProbe);
+    }
+    const cli = s.lastLocalScan?.cliAgents.find((c) => c.id === s.activeLocalAi);
+    if (cli) {
+      return testLocalCliConnection(cli, this.mcpServer.getHealthUrl(), this.httpProbe);
+    }
+    return { ok: false, latencyMs: 0, detail: "No active local AI selected" };
+  }
+
+  getActiveEngineSummary(): string {
+    const s = this.store.settings;
+    if (s.activeLocalAi === "ollama" || s.activeLocalAi === "lmstudio") {
+      return `${s.activeLocalAiLabel || s.activeLocalAi} (${s.model})`;
+    }
+    if (s.activeLocalAi !== "none") {
+      return `${s.activeLocalAiLabel || s.activeLocalAi} (MCP)`;
+    }
+    if (s.engineMode === "verso_cloud") {
+      return s.cachedPlan === "unlimited_pro" ? t("statusCloudUnlimited").replace(/^✦\s*/, "") : `${t("tabCloud")} (${s.model})`;
+    }
+    return `${t("byokName")} (${s.model})`;
+  }
+
+  private openQuickSwitcherMenu(ev: MouseEvent): void {
+    const menu = new Menu();
+    const s = this.store.settings;
+    const isCloud = s.engineMode === "verso_cloud" && s.activeLocalAi === "none";
+
+    menu.addItem((item) => {
+      item
+        .setTitle(`${isCloud ? "✓ " : ""}${t("tabCloud")} (${s.model})`)
+        .onClick(() => {
+          this.useVersoCloud();
+        });
+    });
+
+    const scan = s.lastLocalScan;
+    if (scan) {
+      for (const svc of scan.httpServices) {
+        if (!svc.available || svc.models.length === 0) continue;
+        const active = s.activeLocalAi === svc.id;
+        const model = active ? s.model : svc.models[0];
+        menu.addItem((item) => {
+          item
+            .setTitle(`${active ? "✓ " : ""}${svc.name} (${model})`)
+            .onClick(() => {
+              this.useLocalLlm(svc, model);
+            });
+        });
+      }
+
+      for (const agent of scan.cliAgents) {
+        if (!agent.installed) continue;
+        const active = s.activeLocalAi === agent.id;
+        menu.addItem((item) => {
+          item
+            .setTitle(`${active ? "✓ " : ""}${agent.name} (MCP)`)
+            .onClick(() => {
+              void this.connectLocalCli(agent);
+            });
+        });
+      }
+    }
+
+    const isByok = s.engineMode === "builtin" && s.activeLocalAi === "none";
+    menu.addItem((item) => {
+      item
+        .setTitle(`${isByok ? "✓ " : ""}${t("byokName")}`)
+        .onClick(() => {
+          this.useByok();
+        });
+    });
+
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle(t("statusOpenSettings")).onClick(() => {
+        this.openPluginSettings();
+      });
+    });
+
+    menu.showAtMouseEvent(ev);
+  }
+
+  private openPluginSettings(): void {
+    const settingManager = (
+      this.app as unknown as {
+        setting?: { open?: () => void; openTabById?: (id: string) => void };
+      }
+    ).setting;
+    settingManager?.open?.();
+    settingManager?.openTabById?.(this.manifest.id);
   }
 
   onunload(): void {
@@ -319,23 +519,30 @@ export default class ObsidianVersoPlugin extends Plugin {
 
   private updateStatusBar(): void {
     if (!this.statusBarEl) return;
-    const workingCount = this.store.threads.filter((t) => t.status === "working").length;
+    const workingCount = this.store.threads.filter((tItem) => tItem.status === "working").length;
     if (workingCount > 0) {
-      this.statusBarEl.setText(`✦ Verso working (${workingCount})…`);
+      this.statusBarEl.setText(t("statusWorking", { count: workingCount }));
       return;
     }
-    if (this.store.settings.engineMode === "verso_cloud") {
-      if (this.store.settings.cachedPlan === "unlimited_pro") {
-        this.statusBarEl.setText("✦ Verso Pro · 无限量");
+
+    const s = this.store.settings;
+    if (s.activeLocalAi === "ollama" || s.activeLocalAi === "lmstudio") {
+      this.statusBarEl.setText(`✦ ${s.activeLocalAiLabel || s.activeLocalAi} (${s.model}) ▾`);
+      return;
+    }
+    if (s.activeLocalAi !== "none") {
+      this.statusBarEl.setText(`✦ ${s.activeLocalAiLabel || s.activeLocalAi} ▾`);
+      return;
+    }
+    if (s.engineMode === "verso_cloud") {
+      if (s.cachedPlan === "unlimited_pro") {
+        this.statusBarEl.setText(`${t("statusCloudUnlimited")} ▾`);
         return;
       }
-      const bal =
-        this.store.settings.cachedBalanceUsd !== null
-          ? ` · $${this.store.settings.cachedBalanceUsd.toFixed(2)}`
-          : "";
-      this.statusBarEl.setText(`✦ Verso${bal}`);
+      const bal = s.cachedBalanceUsd !== null ? ` · $${s.cachedBalanceUsd.toFixed(2)}` : "";
+      this.statusBarEl.setText(`${t("statusCloudDefault")}${bal} ▾`);
       return;
     }
-    this.statusBarEl.setText("✦ Verso");
+    this.statusBarEl.setText(`${t("statusByok", { model: s.model })} ▾`);
   }
 }

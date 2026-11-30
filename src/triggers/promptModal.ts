@@ -1,4 +1,5 @@
 import { App, Modal } from "obsidian";
+import { t } from "../i18n";
 import { EngineMode, TaskTarget, WriteMode } from "../types";
 
 export interface PromptModalOptions {
@@ -41,7 +42,7 @@ export class VersoPromptModal extends Modal {
       cls: "verso-modal-textarea",
       attr: {
         rows: "3",
-        placeholder: "@ Ask Verso Agent what to research, edit, visualize, or connect…",
+        placeholder: t("modalPlaceholder"),
       },
     });
 
@@ -51,11 +52,11 @@ export class VersoPromptModal extends Modal {
       const modeToggle = footer.createDiv({ cls: "verso-mode-pills" });
       const sugBtn = modeToggle.createEl("button", {
         cls: `verso-pill-btn ${this.writeMode === "suggestion" ? "is-active" : ""}`,
-        text: "Suggestion Diff",
+        text: t("modalSuggestionDiff"),
       });
       const dirBtn = modeToggle.createEl("button", {
         cls: `verso-pill-btn ${this.writeMode === "direct" ? "is-active" : ""}`,
-        text: "Direct Edit",
+        text: t("modalDirectEdit"),
       });
 
       const syncButtons = () => {
@@ -75,15 +76,15 @@ export class VersoPromptModal extends Modal {
     } else {
       footer.createSpan({
         cls: "verso-modal-hint",
-        text: "Agent will read selected cards and mutate canvas directly.",
+        text: t("modalCanvasHint"),
       });
     }
 
     const actions = footer.createDiv({ cls: "verso-modal-actions" });
-    const cancelBtn = actions.createEl("button", { cls: "verso-btn", text: "Cancel" });
+    const cancelBtn = actions.createEl("button", { cls: "verso-btn", text: t("modalCancel") });
     const sendBtn = actions.createEl("button", {
       cls: "verso-btn verso-btn-primary",
-      text: "Send ↵",
+      text: t("modalSend"),
     });
 
     const submit = () => {
@@ -102,7 +103,7 @@ export class VersoPromptModal extends Modal {
       }
     });
 
-    setTimeout(() => textarea.focus(), 20);
+    window.setTimeout(() => textarea.focus(), 20);
   }
 
   onClose(): void {

@@ -1,8 +1,10 @@
 import { Notice, requestUrl } from "obsidian";
 import { BUILTIN_SYSTEM_PROMPT, buildReviewPrompt } from "../core/prompt";
 import { VersoToolExecutor } from "../core/tools";
+import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread, JsonSchemaProperty, ToolDefinition, VersoSettings } from "../types";
+import { isLocalHttpUrl } from "./localDetector";
 
 interface NormalizedToolCall {
   id: string;
@@ -19,37 +21,37 @@ interface ProviderTurnResult {
 function summarizeToolAction(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case "verso_read_note":
-      return "Reading note…";
+      return t("toolReadNote");
     case "verso_get_style":
-      return "Checking style…";
+      return t("toolGetStyle");
     case "verso_record_style":
-      return "Saving style…";
+      return t("toolRecordStyle");
     case "verso_edit_note":
-      return "Writing…";
+      return t("toolEditNote");
     case "verso_propose_suggestion":
-      return "Preparing diff…";
+      return t("toolProposeSuggestion");
     case "verso_review_suggestion":
-      return "Updating diff…";
+      return t("toolReviewSuggestion");
     case "verso_reply_comment":
-      return args.resolve ? "Finishing…" : "Replying…";
+      return args.resolve ? t("toolFinishing") : t("toolReplying");
     case "verso_create_artifact":
-      return "Drawing diagram…";
+      return t("toolCreateArtifact");
     case "verso_search_vault":
-      return "Searching vault…";
+      return t("toolSearchVault");
     case "verso_canvas_read":
-      return "Reading canvas…";
+      return t("toolReadCanvas");
     case "verso_canvas_mutate":
-      return "Updating canvas…";
+      return t("toolUpdateCanvas");
     case "arxiv_search":
-      return "Searching arXiv…";
+      return t("toolSearchArxiv");
     case "web_search":
-      return "Searching web…";
+      return t("toolSearchWeb");
     case "pdf_vision":
-      return "Reading figure…";
+      return t("toolPdfVision");
     case "artifact_publish":
-      return "Publishing diagram…";
+      return t("toolPublishArtifact");
     default:
-      return "Working…";
+      return t("toolWorking");
   }
 }
 
@@ -94,12 +96,16 @@ export class BuiltinAgentRunner {
         }
       : rawSettings;
 
-    if (!effectiveSettings.apiKey.trim()) {
-      const msg = isCloud
-        ? "Activate Verso Pro in settings to use @ inline agent."
-        : "Set an API key in Verso settings first.";
+    const isLocalLlm =
+      !isCloud &&
+      effectiveSettings.builtinProvider === "openai" &&
+      isLocalHttpUrl(effectiveSettings.apiBaseUrl);
+
+    if (!effectiveSettings.apiKey.trim() && !isLocalLlm) {
+      const msg = isCloud ? t("noticeNeedCloudToken") : t("noticeNeedApiKey");
       this.store.addActivity(targetPath, msg, "error", triggerThread.id);
       this.store.setThreadStatus(triggerThread.id, "open");
+      new Notice(msg);
       return;
     }
 
@@ -109,7 +115,7 @@ export class BuiltinAgentRunner {
       return;
     }
 
-    this.store.setWorkingProgressForPath(targetPath, "Working…");
+    this.store.setWorkingProgressForPath(targetPath, t("toolWorking"));
 
     const userPrompt = buildReviewPrompt({
       targetPath,
@@ -337,13 +343,16 @@ export class BuiltinAgentRunner {
     let lastText = "";
 
     for (let step = 0; step < maxSteps; step++) {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (settings.apiKey.trim()) {
+        headers["Authorization"] = `Bearer ${settings.apiKey.trim()}`;
+      }
       const response = await requestUrl({
         url,
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${settings.apiKey}`,
-        },
+        headers,
         body: JSON.stringify({
           model: settings.model,
           messages,

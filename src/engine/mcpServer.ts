@@ -3,14 +3,21 @@ import { spawn } from "node:child_process";
 import { buildReviewPrompt } from "../core/prompt";
 import { computeRevision } from "../core/revision";
 import { VersoToolExecutor } from "../core/tools";
+import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread } from "../types";
+import { buildEnrichedPath } from "./localDetector";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
   id?: string | number | null;
   method: string;
   params?: Record<string, unknown>;
+}
+
+export interface McpServerHooks {
+  onNotice?: (message: string) => void;
+  postWebhook?: (url: string, body: string) => Promise<{ ok: boolean; status: number }>;
 }
 
 export class VersoMcpServer {
@@ -21,6 +28,7 @@ export class VersoMcpServer {
   constructor(
     private store: VersoStore,
     private executor: VersoToolExecutor,
+    private hooks: McpServerHooks = {},
   ) {}
 
   isRunning(): boolean {
@@ -29,6 +37,10 @@ export class VersoMcpServer {
 
   getEndpointUrl(): string {
     return `http://${this.store.settings.mcpHost}:${this.store.settings.mcpPort}/mcp`;
+  }
+
+  getHealthUrl(): string {
+    return `http://${this.store.settings.mcpHost}:${this.store.settings.mcpPort}/health`;
   }
 
   async start(): Promise<void> {
@@ -92,6 +104,9 @@ export class VersoMcpServer {
       writeMode: settings.defaultWriteMode,
     });
 
+    // Check whether an external MCP session is already actively waiting on verso_wait_for_tasks
+    const hadHotWaiter = this.store.hasActiveExternalWaiter();
+
     // Always enqueue for wait_for_tasks listeners too so attached MCP sessions see it immediately
     this.store.enqueueExternalWakeup(targetPath, thread.id);
 
@@ -109,7 +124,7 @@ export class VersoMcpServer {
       if (!settings.webhookUrl.trim()) {
         this.store.addActivity(
           targetPath,
-          "External webhook URL is empty in Verso settings.",
+          "External webhook URL is empty in settings.",
           "error",
           thread.id,
         );
@@ -117,46 +132,54 @@ export class VersoMcpServer {
       }
       this.store.addActivity(targetPath, `Pushing event to webhook…`, "running", thread.id);
       try {
-        const res = await fetch(settings.webhookUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            event: "verso.review",
-            targetPath,
-            commentId: thread.id,
-            target: thread.target,
-            prompt,
-            mcpUrl: this.getEndpointUrl(),
-          }),
+        const body = JSON.stringify({
+          event: "verso.review",
+          targetPath,
+          commentId: thread.id,
+          target: thread.target,
+          prompt,
+          mcpUrl: this.getEndpointUrl(),
         });
+        const res = this.hooks.postWebhook
+          ? await this.hooks.postWebhook(settings.webhookUrl, body)
+          : { ok: false, status: 0 };
         if (!res.ok) {
           throw new Error(`Webhook HTTP ${res.status}`);
         }
         this.store.addActivity(targetPath, "Delivered review event to webhook.", "done", thread.id);
       } catch (err) {
-        this.store.addActivity(
-          targetPath,
-          `Webhook failed: ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-          thread.id,
-        );
+        const msg = err instanceof Error ? err.message : String(err);
+        this.store.addActivity(targetPath, `Webhook failed: ${msg}`, "error", thread.id);
+        this.store.setThreadStatus(thread.id, "open");
+        this.hooks.onNotice?.(`Webhook: ${msg}`);
       }
       return;
     }
 
     if (settings.wakeupMode === "cli") {
-      const template = settings.cliCommandTemplate.trim();
-      if (!template) {
+      // Smart deduplication: if an external MCP session is already actively waiting,
+      // hand the task off directly instead of spawning a duplicate CLI process.
+      if (hadHotWaiter) {
         this.store.addActivity(
           targetPath,
-          "CLI command template is empty in Verso settings.",
-          "error",
+          t("noticeCliHotHandover"),
+          "running",
           thread.id,
         );
         return;
       }
 
-      this.store.addActivity(targetPath, `Spawning external CLI agent…`, "running", thread.id);
+      const template = settings.cliCommandTemplate.trim();
+      if (!template) {
+        const msg = "CLI command template is empty in settings.";
+        this.store.addActivity(targetPath, msg, "error", thread.id);
+        this.store.setThreadStatus(thread.id, "open");
+        this.hooks.onNotice?.(msg);
+        return;
+      }
+
+      const cliLabel = settings.activeLocalAiLabel || "CLI";
+      this.store.addActivity(targetPath, `Spawning ${cliLabel}…`, "running", thread.id);
       const slug = computeRevision(targetPath).slice(0, 8);
       const escapedPrompt = prompt.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$");
       const cmd = template
@@ -168,6 +191,7 @@ export class VersoMcpServer {
         shell: true,
         env: {
           ...process.env,
+          PATH: buildEnrichedPath(process.env.PATH),
           VERSO_MCP_URL: this.getEndpointUrl(),
           VERSO_MCP_TOKEN: settings.mcpAuthToken,
           VERSO_CLOUD_URL: settings.cloudWorkerUrl,
@@ -197,13 +221,20 @@ export class VersoMcpServer {
             "done",
             thread.id,
           );
+          // Resolve if still marked working
+          if (this.store.getThread(thread.id)?.status === "working") {
+            this.store.setThreadStatus(thread.id, "resolved");
+          }
         } else {
+          const detail = stderrBuf.trim().slice(0, 140) || `exit code ${code}`;
           this.store.addActivity(
             targetPath,
-            `External CLI exited with code ${code}: ${stderrBuf.slice(0, 140)}`,
+            `External CLI exited with code ${code}: ${detail}`,
             "error",
             thread.id,
           );
+          this.store.setThreadStatus(thread.id, "open");
+          this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
         }
       });
 
@@ -214,6 +245,8 @@ export class VersoMcpServer {
           "error",
           thread.id,
         );
+        this.store.setThreadStatus(thread.id, "open");
+        this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: err.message }));
       });
     }
   }

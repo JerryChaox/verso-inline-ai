@@ -6,7 +6,16 @@ import {
   findInlineDirectiveInLine,
   isExcludedSyntaxNodeName,
 } from "../src/editor/inlineDetection";
+import {
+  buildCliCommandTemplate,
+  buildMcpRegistrationArgs,
+  detectLocalCliAgents,
+  isLocalHttpUrl,
+  probeLmStudio,
+  probeOllama,
+} from "../src/engine/localDetector";
 import { VersoMcpServer } from "../src/engine/mcpServer";
+import { setLocaleOverrideForTest, t } from "../src/i18n";
 import { VersoStore } from "../src/state/store";
 
 class MemoryVaultBridge implements VaultBridge {
@@ -320,5 +329,99 @@ describe("Local MCP Server JSON-RPC + wait_for_tasks wakeup", () => {
     } finally {
       await server.stop();
     }
+  });
+
+  it("hands off directly to an active wait_for_tasks waiter without spawning duplicate CLI", async () => {
+    const vault = new MemoryVaultBridge();
+    vault.files.set("hot.md", "# Hot\n\n@ refine\n");
+    const store = new VersoStore(
+      {
+        settings: {
+          engineMode: "external_mcp",
+          wakeupMode: "cli",
+          // Deliberately invalid binary so spawning would trigger an error if deduplication failed
+          cliCommandTemplate: "/nonexistent-binary-should-not-spawn",
+        },
+      },
+      async () => {},
+    );
+    const executor = new VersoToolExecutor(store, vault);
+    let noticeCalled = false;
+    const server = new VersoMcpServer(store, executor, {
+      onNotice: () => {
+        noticeCalled = true;
+      },
+    });
+
+    const waitPromise = store.waitForExternalTasks(3000);
+    expect(store.hasActiveExternalWaiter()).toBe(true);
+
+    const thread = store.createThread(
+      { kind: "markdown", path: "hot.md", anchorText: "@ refine" },
+      "refine",
+    );
+    await server.dispatchExternalWakeup("hot.md", thread);
+
+    const events = await waitPromise;
+    expect(events).toHaveLength(1);
+    expect(events[0].targetPath).toBe("hot.md");
+    expect(noticeCalled).toBe(false);
+  });
+});
+
+describe("Bilingual i18n & Local AI Detector", () => {
+  it("switches cleanly between English and Chinese UI copy without mixing", () => {
+    try {
+      setLocaleOverrideForTest("en");
+      expect(t("btnDetectLocal")).toBe("Detect local AI");
+      expect(t("diffAccept")).toBe("✓ Accept");
+      expect(t("scanSummary", { http: 1, cli: 3 })).toContain("1 local model server(s)");
+
+      setLocaleOverrideForTest("zh");
+      expect(t("btnDetectLocal")).toBe("检测本机 AI");
+      expect(t("diffAccept")).toBe("✓ 接受");
+      expect(t("scanSummary", { http: 1, cli: 3 })).toContain("1 个本地模型服务");
+    } finally {
+      setLocaleOverrideForTest(null);
+    }
+  });
+
+  it("detects local loopback URLs, probes Ollama/LM Studio, and builds CLI MCP registration args", async () => {
+    expect(isLocalHttpUrl("http://127.0.0.1:11434/v1")).toBe(true);
+    expect(isLocalHttpUrl("http://localhost:1234/v1")).toBe(true);
+    expect(isLocalHttpUrl("https://api.openai.com/v1")).toBe(false);
+    expect(isLocalHttpUrl("")).toBe(false);
+
+    const ollama = await probeOllama("http://127.0.0.1:11434", async (url) => {
+      if (url.endsWith("/api/tags")) {
+        return {
+          status: 200,
+          json: { models: [{ name: "qwen2.5:14b" }, { name: "deepseek-r1:14b" }] },
+        };
+      }
+      return null;
+    });
+    expect(ollama.available).toBe(true);
+    expect(ollama.apiBaseUrl).toBe("http://127.0.0.1:11434/v1");
+    expect(ollama.models).toEqual(["qwen2.5:14b", "deepseek-r1:14b"]);
+
+    const lm = await probeLmStudio("http://127.0.0.1:1234", async () => null);
+    expect(lm.available).toBe(false);
+    expect(lm.models).toEqual([]);
+
+    const clis = detectLocalCliAgents(["/mock/bin"], (p) =>
+      p === "/mock/bin/claude" || p === "/mock/bin/codex",
+    );
+    expect(clis.find((c) => c.id === "claude")?.installed).toBe(true);
+    expect(clis.find((c) => c.id === "codex")?.installed).toBe(true);
+    expect(clis.find((c) => c.id === "gemini")?.installed).toBe(false);
+    expect(clis.find((c) => c.id === "pi")?.installed).toBe(false);
+
+    expect(buildMcpRegistrationArgs("claude", "http://127.0.0.1:27124/mcp")).toContain("--scope");
+    expect(buildMcpRegistrationArgs("gemini", "http://127.0.0.1:27124/mcp")).toContain("--trust");
+    expect(buildMcpRegistrationArgs("codex", "http://127.0.0.1:27124/mcp")).toContain("--url");
+    expect(buildCliCommandTemplate("claude", "/opt/homebrew/bin/claude")).toContain(
+      "mcp__obsidian-verso__*",
+    );
   });
 });
