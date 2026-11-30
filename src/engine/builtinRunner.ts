@@ -371,7 +371,7 @@ export class BuiltinAgentRunner {
 
       const msg = json.choices?.[0]?.message;
       if (!msg) break;
-      messages.push(msg as unknown as Record<string, unknown>);
+      messages.push({ ...msg });
 
       if (msg.content && msg.content.trim()) {
         lastText = msg.content.trim();
@@ -383,7 +383,7 @@ export class BuiltinAgentRunner {
       for (const rc of rawCalls) {
         let parsedArgs: Record<string, unknown> = {};
         try {
-          parsedArgs = JSON.parse(rc.function.arguments || "{}");
+          parsedArgs = JSON.parse(rc.function.arguments || "{}") as Record<string, unknown>;
         } catch {
           parsedArgs = {};
         }

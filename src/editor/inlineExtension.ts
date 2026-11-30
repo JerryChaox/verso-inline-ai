@@ -145,12 +145,11 @@ function renderRichContent(
 ): void {
   const trimmed = content.trim();
   if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
-    const iframe = document.createElement("iframe");
-    iframe.className = "verso-artifact-frame";
-    iframe.setAttribute("sandbox", "allow-scripts");
-    iframe.style.height = "360px";
+    const iframe = container.createEl("iframe", {
+      cls: "verso-artifact-frame verso-artifact-frame-default",
+      attr: { sandbox: "allow-scripts" },
+    });
     iframe.srcdoc = trimmed;
-    container.appendChild(iframe);
     return;
   }
   void MarkdownRenderer.render(app, content, container, sourcePath, component);

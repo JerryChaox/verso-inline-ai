@@ -132,19 +132,19 @@
   padding-bottom: 8px;
 }
 
-.verso-diff-source-toggle {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: flex-start !important;
+.verso-diff-source-wrap button.verso-diff-source-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
   gap: 7px;
   width: 100%;
-  height: auto !important;
-  min-height: 0 !important;
-  padding: 3px 2px !important;
-  border: none !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
+  height: auto;
+  min-height: 0;
+  padding: 3px 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   cursor: pointer;
   text-align: left;
   font-family: var(--font-interface);
@@ -152,9 +152,9 @@
   color: var(--text-muted);
 }
 
-.verso-diff-source-toggle:hover {
-  background: transparent !important;
-  box-shadow: none !important;
+.verso-diff-source-wrap button.verso-diff-source-toggle:hover {
+  background: transparent;
+  box-shadow: none;
   color: var(--text-normal);
 }
 
@@ -174,8 +174,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   opacity: 0.78;
-  text-decoration: line-through;
-  text-decoration-color: rgba(225, 29, 72, 0.35);
+  text-decoration-line: line-through;
 }
 
 .verso-diff-source-body {
@@ -193,8 +192,7 @@
 
 .verso-diff-source-body p,
 .verso-diff-source-body li {
-  text-decoration: line-through;
-  text-decoration-color: rgba(225, 29, 72, 0.45);
+  text-decoration-line: line-through;
 }
 
 /* Proposed (New Content) — Emerald Left Gutter Bar, Fully Rendered by Default */
@@ -393,21 +391,21 @@
   pointer-events: auto;
 }
 
-.verso-artifact-btn {
+.verso-artifact-floating-controls button.verso-artifact-btn {
   cursor: pointer;
-  border: none !important;
-  box-shadow: none !important;
-  background: transparent !important;
+  border: none;
+  box-shadow: none;
+  background: transparent;
   color: #475569;
   font-size: 11px;
   line-height: 1.2;
-  height: auto !important;
-  padding: 2px 6px !important;
+  height: auto;
+  padding: 2px 6px;
   border-radius: 5px;
 }
 
-.verso-artifact-btn:hover {
-  background: rgba(15, 23, 42, 0.07) !important;
+.verso-artifact-floating-controls button.verso-artifact-btn:hover {
+  background: rgba(15, 23, 42, 0.07);
   color: #0f172a;
 }
 
@@ -416,6 +414,10 @@
   border: none;
   display: block;
   background: #ffffff;
+}
+
+.verso-artifact-frame-default {
+  height: 360px;
 }
 
 /* Floating Selection Trigger Pill (PDF & Reading View) */

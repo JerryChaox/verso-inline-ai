@@ -204,7 +204,7 @@ export class ObsidianVaultBridge implements VaultBridge {
       if (view.file && normalizePath(view.file.path) === normalized && view.canvas?.setData) {
         const raw = await this.app.vault.read(view.file);
         try {
-          const parsed = JSON.parse(raw);
+          const parsed: unknown = JSON.parse(raw);
           view.canvas.setData(parsed);
           view.canvas.requestFrame?.();
         } catch {

@@ -167,13 +167,15 @@ export function registerVersoArtifactProcessor(
       void loadContent();
     });
 
-    copyBtn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(lastHtml);
-        new Notice("Copied Verso Artifact HTML.");
-      } catch {
-        new Notice("Clipboard copy failed.");
-      }
+    copyBtn.addEventListener("click", () => {
+      void navigator.clipboard
+        .writeText(lastHtml)
+        .then(() => {
+          new Notice("Copied Verso Artifact HTML.");
+        })
+        .catch(() => {
+          new Notice("Clipboard copy failed.");
+        });
     });
 
     openBtn.addEventListener("click", () => {

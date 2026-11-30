@@ -1,6 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { execFile } from "node:child_process";
-import { MarkdownView, Notice, Plugin, TFile, normalizePath, requestUrl } from "obsidian";
+import { MarkdownView, Notice, Plugin, normalizePath, requestUrl } from "obsidian";
 import { VersoToolExecutor } from "./core/tools";
 import { ObsidianVaultBridge } from "./core/vaultBridge";
 import { registerVersoArtifactProcessor } from "./editor/artifactProcessor";
@@ -106,11 +106,10 @@ export default class ObsidianVersoPlugin extends Plugin {
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass("verso-statusbar-pill");
 
-    // 5. Commands & hotkeys
+    // 5. Commands
     this.addCommand({
       id: "ask-agent",
       name: "@ Ask Verso Agent (active note, selection, Canvas, or PDF)",
-      hotkeys: [{ modifiers: ["Mod", "Shift"], key: "2" }],
       callback: () => {
         void this.triggers.triggerFromActiveView();
       },
