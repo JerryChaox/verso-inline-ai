@@ -3,7 +3,7 @@ export type WriteMode = "suggestion" | "direct";
 export type BuiltinProvider = "gemini" | "openai" | "anthropic";
 export type WakeupMode = "wait_for_tasks" | "cli" | "webhook";
 export type TargetKind = "markdown" | "canvas" | "pdf" | "files";
-export type LocalAiKind = "none" | "ollama" | "lmstudio" | "claude" | "codex" | "gemini" | "pi";
+export type LocalAiKind = "none" | "ollama" | "lmstudio" | "agy" | "claude" | "codex" | "gemini" | "pi";
 
 export interface DetectedHttpService {
   id: "ollama" | "lmstudio";
@@ -15,7 +15,7 @@ export interface DetectedHttpService {
 }
 
 export interface DetectedCliAgent {
-  id: "claude" | "codex" | "gemini" | "pi";
+  id: "agy" | "claude" | "codex" | "gemini" | "pi";
   name: string;
   bin: string;
   path: string;
@@ -142,10 +142,10 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   styleNotePath: "_ai/style.md",
   artifactFolder: "attachments/verso-artifacts",
   companionNoteFolder: "_ai/pdf-notes",
-  builtinProvider: "gemini",
+  builtinProvider: "openai",
   apiKey: "",
   apiBaseUrl: "",
-  model: "gemini-2.5-pro",
+  model: "deepseek-flash",
   maxAgentSteps: 12,
   mcpEnabled: true,
   mcpHost: "127.0.0.1",

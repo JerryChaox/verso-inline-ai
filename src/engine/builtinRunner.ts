@@ -86,13 +86,9 @@ export class BuiltinAgentRunner {
       ? {
           ...rawSettings,
           apiKey: rawSettings.cloudToken,
-          builtinProvider: rawSettings.builtinProvider,
-          apiBaseUrl:
-            rawSettings.builtinProvider === "anthropic"
-              ? `${cloudBase}/v1/anthropic/v1`
-              : rawSettings.builtinProvider === "openai"
-                ? `${cloudBase}/v1/deepseek`
-                : `${cloudBase}/v1/gemini/v1beta`,
+          builtinProvider: "openai",
+          model: "deepseek-flash",
+          apiBaseUrl: `${cloudBase}/v1/deepseek`,
         }
       : rawSettings;
 

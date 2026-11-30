@@ -269,6 +269,8 @@ export default class ObsidianVersoPlugin extends Plugin {
 
       this.store.updateSettings({
         engineMode: "verso_cloud",
+        builtinProvider: "openai",
+        model: "deepseek-flash",
         activeLocalAi: "none",
         activeLocalAiLabel: "",
         preferPiAgentOnCloud: false,
@@ -320,6 +322,8 @@ export default class ObsidianVersoPlugin extends Plugin {
   useVersoCloud(): void {
     this.store.updateSettings({
       engineMode: "verso_cloud",
+      builtinProvider: "openai",
+      model: "deepseek-flash",
       activeLocalAi: "none",
       activeLocalAiLabel: "",
       preferPiAgentOnCloud: false,

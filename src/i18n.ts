@@ -71,7 +71,7 @@ const MESSAGES = {
     // Local AI tab
     localIdleTitle: "Use a local LLM or AI CLI already on your machine",
     localIdleDesc:
-      "Detects Ollama / LM Studio and Claude Code / Codex / Gemini CLI / Pi. Scanning only runs when you click the button—never silently in the background.",
+      "Detects Ollama / LM Studio and Antigravity (agy) / Claude Code / Codex / Gemini CLI / Pi. Scanning only runs when you click the button—never silently in the background.",
     btnDetectLocal: "Detect local AI",
     btnRescan: "Re-scan",
     scanningHttp: "Checking local model servers (11434 / 1234)…",
@@ -230,7 +230,7 @@ const MESSAGES = {
     // Local AI tab
     localIdleTitle: "使用你本机已有的大模型或 AI Agent",
     localIdleDesc:
-      "支持自动发现 Ollama / LM Studio，以及 Claude Code / Codex / Gemini CLI / Pi。仅在你点击按钮时执行本地检测，绝不在后台静默扫描。",
+      "支持自动发现 Ollama / LM Studio，以及 Antigravity (agy) / Claude Code / Codex / Gemini CLI / Pi。仅在你点击按钮时执行本地检测，绝不在后台静默扫描。",
     btnDetectLocal: "检测本机 AI",
     btnRescan: "重新检测",
     scanningHttp: "正在检测本机模型端口 (11434 / 1234)…",

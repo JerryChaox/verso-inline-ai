@@ -417,6 +417,15 @@ describe("Bilingual i18n & Local AI Detector", () => {
     expect(clis.find((c) => c.id === "gemini")?.installed).toBe(false);
     expect(clis.find((c) => c.id === "pi")?.installed).toBe(false);
 
+    expect(buildMcpRegistrationArgs("agy", "http://127.0.0.1:27124/mcp")).toEqual([
+      "mcp",
+      "add",
+      "--type",
+      "http",
+      "obsidian-verso",
+      "http://127.0.0.1:27124/mcp",
+    ]);
+    expect(buildCliCommandTemplate("agy", "/Users/me/.local/bin/agy")).toContain("--mode auto");
     expect(buildMcpRegistrationArgs("claude", "http://127.0.0.1:27124/mcp")).toContain("--scope");
     expect(buildMcpRegistrationArgs("gemini", "http://127.0.0.1:27124/mcp")).toContain("--trust");
     expect(buildMcpRegistrationArgs("codex", "http://127.0.0.1:27124/mcp")).toContain("--url");

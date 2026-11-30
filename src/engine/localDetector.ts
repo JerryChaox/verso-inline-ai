@@ -26,6 +26,7 @@ export interface ConnectionTestResult {
 }
 
 const CLI_DEFS: Array<{ id: DetectedCliAgent["id"]; name: string; bin: string }> = [
+  { id: "agy", name: "Antigravity CLI", bin: "agy" },
   { id: "claude", name: "Claude Code", bin: "claude" },
   { id: "codex", name: "Codex CLI", bin: "codex" },
   { id: "gemini", name: "Gemini CLI", bin: "gemini" },
@@ -265,6 +266,8 @@ export function buildCliCommandTemplate(
 ): string {
   const quotedBin = binPath.includes(" ") ? `"${binPath}"` : binPath;
   switch (agentId) {
+    case "agy":
+      return `${quotedBin} -p "{{prompt}}" --mode auto`;
     case "claude":
       return `${quotedBin} -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"`;
     case "codex":
@@ -283,6 +286,12 @@ export function buildMcpRegistrationArgs(
 ): string[] {
   const token = (authToken ?? "").trim();
   switch (agentId) {
+    case "agy": {
+      const args = ["mcp", "add", "--type", "http"];
+      if (token) args.push("--header", `Authorization: Bearer ${token}`);
+      args.push("obsidian-verso", mcpUrl);
+      return args;
+    }
     case "claude": {
       const args = ["mcp", "add", "--transport", "http", "--scope", "user", "obsidian-verso", mcpUrl];
       if (token) args.push("--header", `Authorization: Bearer ${token}`);

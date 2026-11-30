@@ -202,26 +202,11 @@ export class VersoSettingTab extends PluginSettingTab {
       .setDesc(t("modelDesc"))
       .addDropdown((dd) =>
         dd
-          .addOption("openai", "DeepSeek")
-          .addOption("gemini", "Gemini")
-          .addOption("anthropic", "Claude")
-          .setValue(s.builtinProvider)
+          .addOption("deepseek-flash", "DeepSeek Flash (deepseek-flash)")
+          .setValue("deepseek-flash")
           .onChange((val) => {
-            const provider = val as BuiltinProvider;
-            const defaultModel =
-              provider === "gemini"
-                ? "gemini-2.5-pro"
-                : provider === "anthropic"
-                  ? "claude-sonnet-4-20250514"
-                  : "deepseek-chat";
-            this.store.updateSettings({ builtinProvider: provider, model: defaultModel });
-            this.display();
+            this.store.updateSettings({ builtinProvider: "openai", model: val });
           }),
-      )
-      .addText((text) =>
-        text.setValue(s.model).onChange((val) => {
-          this.store.updateSettings({ model: val.trim() });
-        }),
       );
   }
 
