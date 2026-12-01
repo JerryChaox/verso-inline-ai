@@ -8,6 +8,7 @@ import {
   TFile,
   normalizePath,
 } from "obsidian";
+import { PdfRect } from "../core/pdfSubpath";
 import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { TaskTarget } from "../types";
@@ -28,10 +29,19 @@ interface ObsidianCanvasInstance {
 export interface ContextTriggerHandlers {
   onDispatchTask: (target: TaskTarget, instruction: string) => Promise<void>;
   ensureCompanionNote: (sourcePath: string, heading: string) => Promise<string>;
+  resolvePdfTargetNote?: (pdfFile: TFile) => Promise<string>;
+  extractPdfSelectionRect?: (sel: Selection | null, pageNum: number) => PdfRect | null;
+  onClipPdfSelection?: (
+    pdfFile: TFile,
+    pageNum: number,
+    selectedText: string,
+    domSel: Selection | null,
+    precomputedRect?: PdfRect | null,
+  ) => Promise<void>;
 }
 
 export class VersoContextTriggers {
-  private floatingBtn: HTMLButtonElement | null = null;
+  private floatingBtn: HTMLElement | null = null;
 
   constructor(
     private plugin: Plugin,
@@ -190,12 +200,12 @@ export class VersoContextTriggers {
 
     // 4. Floating selection pill for Reading View & PDF Viewer
     this.plugin.registerDomEvent(document, "mouseup", (ev: MouseEvent) => {
-      if (this.floatingBtn && ev.target === this.floatingBtn) return;
-      setTimeout(() => this.maybeShowSelectionPill(ev), 10);
+      if (this.floatingBtn && ev.target instanceof Node && this.floatingBtn.contains(ev.target)) return;
+      window.setTimeout(() => this.maybeShowSelectionPill(ev), 10);
     });
 
     this.plugin.registerDomEvent(document, "mousedown", (ev: MouseEvent) => {
-      if (this.floatingBtn && ev.target !== this.floatingBtn) {
+      if (this.floatingBtn && ev.target instanceof Node && !this.floatingBtn.contains(ev.target)) {
         this.hideFloatingPill();
       }
     });
@@ -329,22 +339,52 @@ export class VersoContextTriggers {
     pdfFile: TFile,
     pageNum: number,
     selectedText: string,
+    opts?: {
+      targetNotePath?: string;
+      pdfRect?: string;
+      clipImagePath?: string;
+      anchorTextOverride?: string;
+    },
   ): Promise<void> {
-    const companionPath = await this.handlers.ensureCompanionNote(
-      pdfFile.path,
-      `${pdfFile.basename} — Research Notes`,
-    );
+    const targetPath =
+      opts?.targetNotePath ??
+      (this.handlers.resolvePdfTargetNote
+        ? await this.handlers.resolvePdfTargetNote(pdfFile)
+        : await this.handlers.ensureCompanionNote(
+            pdfFile.path,
+            `${pdfFile.basename} — Research Notes`,
+          ));
     this.openPromptModal(
       {
         kind: "pdf",
-        path: companionPath,
+        path: targetPath,
         sourcePdfPath: pdfFile.path,
         pdfPage: pageNum,
-        anchorText: selectedText || undefined,
+        pdfRect: opts?.pdfRect,
+        pdfClipImagePath: opts?.clipImagePath,
+        anchorText: opts?.anchorTextOverride ?? (selectedText || undefined),
       },
-      `PDF · ${pdfFile.basename} (p.${pageNum}) → ${normalizePath(companionPath)}`,
+      `PDF · ${pdfFile.basename} (p.${pageNum}) → ${normalizePath(targetPath)}`,
       selectedText || `Page ${pageNum} of ${pdfFile.path}`,
     );
+  }
+
+  openPdfFigurePrompt(payload: {
+    targetNotePath: string;
+    pdfPath: string;
+    page: number;
+    pdfRect?: string;
+    clipImagePath?: string;
+    insertedAnchor?: string;
+  }): void {
+    const file = this.app.vault.getAbstractFileByPath(payload.pdfPath);
+    if (!(file instanceof TFile)) return;
+    void this.openPdfPrompt(file, payload.page, "", {
+      targetNotePath: payload.targetNotePath,
+      pdfRect: payload.pdfRect,
+      clipImagePath: payload.clipImagePath,
+      anchorTextOverride: payload.insertedAnchor,
+    });
   }
 
   private openPromptModal(
@@ -366,10 +406,20 @@ export class VersoContextTriggers {
   }
 
   private maybeShowSelectionPill(ev: MouseEvent): void {
+    // Never spawn a second text-selection bar during or right after Alt+Drag PDF figure crop
+    if (
+      ev.altKey ||
+      document.querySelector(".verso-pdf-marquee") ||
+      document.querySelector('.verso-pdf-action-bar[data-verso-bar="crop"]')
+    ) {
+      this.hideFloatingPill();
+      return;
+    }
+
     const targetEl = ev.target instanceof HTMLElement ? ev.target : null;
     if (!targetEl) return;
 
-    const inPdf = Boolean(targetEl.closest(".pdf-viewer, .pdf-container"));
+    const inPdf = Boolean(targetEl.closest(".pdfViewer, .pdf-viewer, .pdf-viewer-container, .pdf-container"));
     const inReading = Boolean(targetEl.closest(".markdown-preview-view"));
     const inEditor = Boolean(targetEl.closest(".markdown-source-view .cm-content"));
     if (!inPdf && !inReading && !inEditor) {
@@ -397,11 +447,58 @@ export class VersoContextTriggers {
     }
 
     this.hideFloatingPill();
-    const btn = document.createElement("button");
-    btn.className = "verso-floating-trigger";
-    btn.textContent = t("floatingAskBtn");
-    btn.style.left = `${Math.min(ev.clientX + 10, window.innerWidth - 150)}px`;
-    btn.style.top = `${Math.max(ev.clientY - 38, 12)}px`;
+    const leftPx = Math.min(ev.clientX + 10, window.innerWidth - (inPdf ? 250 : 150));
+    const topPx = Math.max(ev.clientY - 40, 12);
+
+    if (inPdf && this.handlers.onClipPdfSelection) {
+      const pdfFile = this.getPdfFileFromTarget(targetEl) ?? (activeLeaf.view as unknown as { file?: TFile }).file;
+      if (!pdfFile) return;
+      const pageNum = this.detectPdfPageFromSelection(domSel) ?? 1;
+      const capturedRect = this.handlers.extractPdfSelectionRect?.(domSel, pageNum) ?? null;
+
+      const bar = document.body.createDiv({ cls: "verso-pdf-action-bar" });
+      bar.style.left = `${leftPx}px`;
+      bar.style.top = `${topPx}px`;
+      bar.addEventListener("mousedown", (mdEv) => {
+        mdEv.preventDefault();
+        mdEv.stopPropagation();
+      });
+
+      const clipBtn = bar.createEl("button", {
+        cls: "verso-pdf-action-btn",
+        text: t("floatingClipPdfBtn"),
+        attr: { type: "button" },
+      });
+      clipBtn.addEventListener("click", (clickEv) => {
+        clickEv.preventDefault();
+        clickEv.stopPropagation();
+        this.hideFloatingPill();
+        void this.handlers.onClipPdfSelection?.(pdfFile, pageNum, selectedText, domSel, capturedRect);
+      });
+
+      const askBtn = bar.createEl("button", {
+        cls: "verso-pdf-action-btn is-primary",
+        text: t("floatingAskBtn"),
+        attr: { type: "button" },
+      });
+      askBtn.addEventListener("click", (clickEv) => {
+        clickEv.preventDefault();
+        clickEv.stopPropagation();
+        this.hideFloatingPill();
+        void this.openPdfPrompt(pdfFile, pageNum, selectedText);
+      });
+
+      this.floatingBtn = bar;
+      return;
+    }
+
+    const btn = document.body.createEl("button", {
+      cls: "verso-floating-trigger",
+      text: t("floatingAskBtn"),
+      attr: { type: "button" },
+    });
+    btn.style.left = `${leftPx}px`;
+    btn.style.top = `${topPx}px`;
 
     btn.addEventListener("click", (clickEv) => {
       clickEv.preventDefault();
@@ -427,7 +524,6 @@ export class VersoContextTriggers {
       }
     });
 
-    document.body.appendChild(btn);
     this.floatingBtn = btn;
   }
 
@@ -436,6 +532,19 @@ export class VersoContextTriggers {
       this.floatingBtn.remove();
       this.floatingBtn = null;
     }
+  }
+
+  private getPdfFileFromTarget(el: HTMLElement): TFile | null {
+    const leafEl = el.closest(".workspace-leaf");
+    const pdfLeaves = this.app.workspace.getLeavesOfType("pdf");
+    for (const leaf of pdfLeaves) {
+      const container = (leaf as unknown as { containerEl?: HTMLElement }).containerEl;
+      if (leafEl && container && container === leafEl) {
+        return (leaf.view as unknown as { file?: TFile }).file ?? null;
+      }
+    }
+    const first = pdfLeaves[0];
+    return first ? ((first.view as unknown as { file?: TFile }).file ?? null) : null;
   }
 
   private detectPdfPageFromSelection(sel: Selection | null): number | null {

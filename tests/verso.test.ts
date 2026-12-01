@@ -1,4 +1,13 @@
 import { describe, expect, it } from "vitest";
+import {
+  domBoxToPdfRect,
+  formatPdfFigureClip,
+  formatPdfQuoteClip,
+  formatPdfSubpathLink,
+  parsePdfBacklinksFromMarkdown,
+  parsePdfRect,
+  pdfRectToPercentBox,
+} from "../src/core/pdfSubpath";
 import { computeRevision, computeTextEdits } from "../src/core/revision";
 import { VersoToolExecutor } from "../src/core/tools";
 import type { FileContextInfo, VaultBridge, VaultSearchHit } from "../src/core/vaultBridge";
@@ -434,5 +443,52 @@ describe("Bilingual i18n & Local AI Detector", () => {
     expect(buildCliCommandTemplate("claude", "/opt/homebrew/bin/claude")).toContain(
       "mcp__obsidian-verso__*",
     );
+  });
+});
+
+describe("PDF Split-Screen Subpaths, Coords & Backlink Parsing", () => {
+  it("converts DOM box to PDF++ bottom-left user-space rect and round-trips to percentage box", () => {
+    // 612x792 page rendered at 612x792px
+    const rect = domBoxToPdfRect(
+      { left: 61.2, top: 79.2, width: 306, height: 158.4 },
+      612,
+      792,
+    );
+    expect(rect).toEqual({ x1: 61, y1: 554, x2: 367, y2: 713 });
+
+    const pct = pdfRectToPercentBox(rect, 612, 792);
+    expect(Math.round(pct.leftPct)).toBe(10);
+    expect(Math.round(pct.topPct)).toBe(10);
+    expect(Math.round(pct.widthPct)).toBe(50);
+    expect(Math.round(pct.heightPct)).toBe(20);
+  });
+
+  it("formats PDF++-compatible quote & figure clips and parses backlinks from Markdown", () => {
+    const rect = parsePdfRect("72,380,540,620")!;
+    expect(rect).toEqual({ x1: 72, y1: 380, x2: 540, y2: 620 });
+
+    const link = formatPdfSubpathLink("Papers/Scaling.pdf", 2, rect);
+    expect(link).toBe("[[Papers/Scaling.pdf#page=2&rect=72,380,540,620|Scaling.pdf, p.2]]");
+
+    const quote = formatPdfQuoteClip("Universal scaling collapses compute.", "Papers/Scaling.pdf", 2, rect);
+    expect(quote).toContain("> Universal scaling collapses compute.");
+    expect(quote).toContain("#page=2&rect=72,380,540,620");
+
+    const fig = formatPdfFigureClip(
+      "attachments/verso-clips/scaling-p2-abc.png",
+      "Papers/Scaling.pdf",
+      2,
+      rect,
+    );
+    expect(fig).toContain("![[attachments/verso-clips/scaling-p2-abc.png]]");
+    expect(fig).toContain("[[Papers/Scaling.pdf#page=2&rect=72,380,540,620|Scaling.pdf, p.2]]");
+
+    const md = `# Study Notes\n\n${quote}\n\n${fig}\n`;
+    const hits = parsePdfBacklinksFromMarkdown(md, "Notes/Study.md", "Papers/Scaling.pdf");
+    expect(hits).toHaveLength(2);
+    expect(hits[0].page).toBe(2);
+    expect(hits[0].rect).toEqual(rect);
+    expect(hits[0].noteBasename).toBe("Study");
+    expect(hits[1].lineNumber).toBeGreaterThan(hits[0].lineNumber);
   });
 });

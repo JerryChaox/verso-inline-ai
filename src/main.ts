@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { MarkdownView, Menu, Notice, Plugin, normalizePath, requestUrl } from "obsidian";
+import { formatPdfRect } from "./core/pdfSubpath";
 import { VersoToolExecutor } from "./core/tools";
 import { ObsidianVaultBridge } from "./core/vaultBridge";
 import { registerVersoArtifactProcessor } from "./editor/artifactProcessor";
@@ -18,6 +19,7 @@ import { VersoMcpServer } from "./engine/mcpServer";
 import { t } from "./i18n";
 import { VersoStore } from "./state/store";
 import { VersoContextTriggers } from "./triggers/contextTriggers";
+import { VersoPdfBridge } from "./triggers/pdfBridge";
 import {
   DEFAULT_VERSO_CLOUD_URL,
   DetectedCliAgent,
@@ -53,6 +55,7 @@ export default class ObsidianVersoPlugin extends Plugin {
   mcpServer!: VersoMcpServer;
   coordinator!: VersoTaskCoordinator;
   triggers!: VersoContextTriggers;
+  pdfBridge!: VersoPdfBridge;
   private statusBarEl: HTMLElement | null = null;
   private unsubscribeStore: (() => void) | null = null;
   private httpProbe: HttpProbeFn = createObsidianHttpProbe();
@@ -121,28 +124,61 @@ export default class ObsidianVersoPlugin extends Plugin {
       (handler) => this.registerDomEvent(window, "message", handler),
     );
 
-    // 3. Register Canvas, PDF, Reading View, and File Explorer triggers
+    // 3. Register PDF Split-Screen Linking, Region Crop, and Bidirectional Jump Bridge
+    const ensureCompanionNote = async (sourcePath: string, heading: string) => {
+      const folder = this.store.settings.companionNoteFolder.replace(/\/+$/, "");
+      const base =
+        sourcePath
+          .split("/")
+          .pop()
+          ?.replace(/\.[^.]+$/, "") || "notes";
+      const notePath = normalizePath(`${folder}/${base} - Notes.md`);
+      const existing = await this.vaultBridge.readFile(notePath);
+      if (existing === null) {
+        await this.vaultBridge.writeFile(
+          notePath,
+          `# ${heading}\n\nSource: [[${sourcePath}]]\n\n`,
+        );
+      }
+      return notePath;
+    };
+
+    this.pdfBridge = new VersoPdfBridge(this, this.app, this.store, {
+      ensureCompanionNote,
+      onAskAiFromPdf: (payload) => {
+        this.triggers.openPdfFigurePrompt({
+          targetNotePath: payload.targetNotePath,
+          pdfPath: payload.pdfPath,
+          page: payload.page,
+          pdfRect: payload.rect ? formatPdfRect(payload.rect) : undefined,
+          clipImagePath: payload.clipImagePath,
+          insertedAnchor: payload.insertedAnchor,
+        });
+      },
+    });
+    this.pdfBridge.registerAll();
+
+    // 4. Register Canvas, PDF, Reading View, and File Explorer triggers
     this.triggers = new VersoContextTriggers(this, this.app, this.store, {
       onDispatchTask: async (target: TaskTarget, instruction: string) => {
         new Notice(t("noticeSent"));
         await this.coordinator.submitNewTask(target, instruction);
       },
-      ensureCompanionNote: async (sourcePath: string, heading: string) => {
-        const folder = this.store.settings.companionNoteFolder.replace(/\/+$/, "");
-        const base =
-          sourcePath
-            .split("/")
-            .pop()
-            ?.replace(/\.[^.]+$/, "") || "notes";
-        const notePath = normalizePath(`${folder}/${base} - Notes.md`);
-        const existing = await this.vaultBridge.readFile(notePath);
-        if (existing === null) {
-          await this.vaultBridge.writeFile(
-            notePath,
-            `# ${heading}\n\nSource: [[${sourcePath}]]\n\n`,
-          );
-        }
-        return notePath;
+      ensureCompanionNote,
+      resolvePdfTargetNote: async (pdfFile) => {
+        const res = await this.pdfBridge.resolveTargetMarkdownNote(pdfFile);
+        return res.path;
+      },
+      extractPdfSelectionRect: (sel, pageNum) =>
+        this.pdfBridge.extractSelectionPdfRect(sel, pageNum),
+      onClipPdfSelection: async (pdfFile, pageNum, selectedText, domSel, precomputedRect) => {
+        await this.pdfBridge.clipSelectionToNote(
+          pdfFile,
+          pageNum,
+          selectedText,
+          domSel,
+          precomputedRect,
+        );
       },
     });
     this.triggers.registerAll();
@@ -161,6 +197,14 @@ export default class ObsidianVersoPlugin extends Plugin {
       name: t("cmdAskAgent"),
       callback: () => {
         void this.triggers.triggerFromActiveView();
+      },
+    });
+
+    this.addCommand({
+      id: "crop-pdf-figure",
+      name: t("cmdCropPdfFigure"),
+      callback: () => {
+        this.pdfBridge.toggleCropMode();
       },
     });
 
@@ -505,6 +549,7 @@ export default class ObsidianVersoPlugin extends Plugin {
   onunload(): void {
     this.unsubscribeStore?.();
     this.triggers?.hideFloatingPill();
+    this.pdfBridge?.dispose();
     void this.mcpServer?.stop();
     void this.store?.flushSave();
   }

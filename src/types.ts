@@ -46,6 +46,10 @@ export interface TaskTarget {
   sourcePdfPath?: string;
   /** 1-based PDF page number when triggered from PDF viewer. */
   pdfPage?: number;
+  /** Optional PDF++ compatible rect coordinates ("x1,y1,x2,y2"). */
+  pdfRect?: string;
+  /** Optional vault-relative path to cropped PNG figure from PDF viewer. */
+  pdfClipImagePath?: string;
   /** Selected file/folder paths when triggered from File Explorer. */
   filePaths?: string[];
   /** Optional per-task write mode override. */

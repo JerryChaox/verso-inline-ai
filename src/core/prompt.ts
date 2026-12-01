@@ -41,8 +41,14 @@ export function buildReviewPrompt(options: {
 
   const contextNotes: string[] = [];
   if (target.kind === "pdf" && target.sourcePdfPath) {
+    const subpath = target.pdfRect
+      ? `#page=${target.pdfPage ?? 1}&rect=${target.pdfRect}`
+      : `#page=${target.pdfPage ?? 1}`;
+    const clipInfo = target.pdfClipImagePath
+      ? ` A cropped figure image has been saved at "${target.pdfClipImagePath}".`
+      : "";
     contextNotes.push(
-      `(Triggered from PDF "${target.sourcePdfPath}" page ${target.pdfPage ?? "?"}. Write findings into companion note "${targetPath}" and include [[${target.sourcePdfPath}#page=${target.pdfPage ?? 1}]] citation links.)`,
+      `(Triggered from PDF "${target.sourcePdfPath}" page ${target.pdfPage ?? "?"}.${clipInfo} Write findings into note "${targetPath}" and include [[${target.sourcePdfPath}${subpath}|${target.sourcePdfPath.split("/").pop()}, p.${target.pdfPage ?? 1}]] bidirectional citation links.)`,
     );
   }
   if (target.kind === "files" && target.filePaths && target.filePaths.length > 0) {
