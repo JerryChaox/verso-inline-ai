@@ -215,14 +215,26 @@ export class VersoMcpServer {
 
       child.on("close", (code) => {
         if (code === 0) {
+          const stillWorking = this.store.getThread(thread.id)?.status === "working";
+          if (stillWorking && stderrBuf.trim()) {
+            const detail = stderrBuf.trim().slice(0, 180);
+            this.store.addActivity(
+              targetPath,
+              `External CLI finished without editing: ${detail}`,
+              "error",
+              thread.id,
+            );
+            this.store.setThreadStatus(thread.id, "open");
+            this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
+            return;
+          }
           this.store.addActivity(
             targetPath,
             "External CLI agent finished cleanly.",
             "done",
             thread.id,
           );
-          // Resolve if still marked working
-          if (this.store.getThread(thread.id)?.status === "working") {
+          if (stillWorking) {
             this.store.setThreadStatus(thread.id, "resolved");
           }
         } else {

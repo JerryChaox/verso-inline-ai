@@ -425,7 +425,9 @@ describe("Bilingual i18n & Local AI Detector", () => {
       "obsidian-verso",
       "http://127.0.0.1:27124/mcp",
     ]);
-    expect(buildCliCommandTemplate("agy", "/Users/me/.local/bin/agy")).toContain("--mode auto");
+    expect(buildCliCommandTemplate("agy", "/Users/me/.local/bin/agy")).toContain(
+      "--dangerously-skip-permissions",
+    );
     expect(buildMcpRegistrationArgs("claude", "http://127.0.0.1:27124/mcp")).toContain("--scope");
     expect(buildMcpRegistrationArgs("gemini", "http://127.0.0.1:27124/mcp")).toContain("--trust");
     expect(buildMcpRegistrationArgs("codex", "http://127.0.0.1:27124/mcp")).toContain("--url");

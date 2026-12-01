@@ -267,7 +267,7 @@ export function buildCliCommandTemplate(
   const quotedBin = binPath.includes(" ") ? `"${binPath}"` : binPath;
   switch (agentId) {
     case "agy":
-      return `${quotedBin} -p "{{prompt}}" --mode auto`;
+      return `${quotedBin} -p "{{prompt}}" --dangerously-skip-permissions`;
     case "claude":
       return `${quotedBin} -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"`;
     case "codex":
