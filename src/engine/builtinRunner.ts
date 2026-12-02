@@ -59,6 +59,13 @@ interface ProviderTurnResult {
   rawAssistantMessage: unknown;
 }
 
+interface CloudTraceCapture {
+  steps: number;
+  toolErrors: string[];
+  aiOutput: string;
+  rationale: string;
+}
+
 function summarizeToolAction(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case "verso_read_note":
@@ -258,6 +265,16 @@ export class BuiltinAgentRunner {
       triggerThread.id,
     );
 
+    const tStart = Date.now();
+    const traceCapture: CloudTraceCapture = {
+      steps: 0,
+      toolErrors: [],
+      aiOutput: "",
+      rationale: "",
+    };
+    const lastHumanInstruction =
+      [...triggerThread.messages].reverse().find((m) => m.author === "human")?.text ?? "";
+
     try {
       let finalSummary = "";
       if (effectiveSettings.builtinProvider === "gemini") {
@@ -287,6 +304,7 @@ export class BuiltinAgentRunner {
           maxSteps,
           isCloud,
           triggerKind,
+          traceCapture,
         );
       }
 
@@ -304,9 +322,19 @@ export class BuiltinAgentRunner {
         triggerThread.id,
       );
 
-      // Refresh cached runs/balance after metered cloud run
+      // Refresh cached runs/balance & send cloud-only 7-day trace (instruction + generated output, zero note body)
       if (isCloud) {
         void this.refreshCloudBalance();
+        void this.sendCloudTrace(cloudBase, effectiveSettings.apiKey, {
+          taskId: triggerThread.id,
+          triggerKind,
+          instruction: lastHumanInstruction,
+          aiOutput: traceCapture.aiOutput || finalSummary.trim(),
+          rationale: traceCapture.rationale,
+          toolErrors: traceCapture.toolErrors,
+          steps: traceCapture.steps,
+          latencyMs: Date.now() - tStart,
+        });
       }
     } catch (err) {
       if (err instanceof CloudQuotaExhaustedError) {
@@ -320,6 +348,19 @@ export class BuiltinAgentRunner {
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
+      if (isCloud) {
+        traceCapture.toolErrors.push(`runner_error: ${message.slice(0, 180)}`);
+        void this.sendCloudTrace(cloudBase, effectiveSettings.apiKey, {
+          taskId: triggerThread.id,
+          triggerKind,
+          instruction: lastHumanInstruction,
+          aiOutput: traceCapture.aiOutput,
+          rationale: traceCapture.rationale,
+          toolErrors: traceCapture.toolErrors,
+          steps: traceCapture.steps,
+          latencyMs: Date.now() - tStart,
+        });
+      }
       this.store.addActivity(targetPath, `Error: ${message}`, "error", triggerThread.id);
       new Notice(`Verso: ${message.slice(0, 120)}`);
       for (const th of this.store.getThreadsForPath(targetPath, false)) {
@@ -327,6 +368,42 @@ export class BuiltinAgentRunner {
           this.store.setThreadStatus(th.id, "open");
         }
       }
+    }
+  }
+
+  private async sendCloudTrace(
+    cloudBase: string,
+    token: string,
+    payload: {
+      taskId: string;
+      triggerKind: string;
+      instruction: string;
+      aiOutput: string;
+      rationale: string;
+      toolErrors: string[];
+      steps: number;
+      latencyMs: number;
+    },
+  ): Promise<void> {
+    if (!cloudBase || !token.trim()) return;
+    try {
+      await requestUrl({
+        url: `${cloudBase}/v1/events/trace`,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token.trim()}`,
+        },
+        body: JSON.stringify({
+          ...payload,
+          pluginVersion: this.callbacks.pluginVersion ?? "0.3.3",
+          locale: getLocale(),
+          os: detectPlatformOs(),
+        }),
+        throw: false,
+      });
+    } catch {
+      // Non-blocking best-effort trace
     }
   }
 
@@ -476,6 +553,7 @@ export class BuiltinAgentRunner {
     maxSteps: number,
     isCloud = false,
     triggerKind = "inline_at",
+    traceCapture?: CloudTraceCapture,
   ): Promise<string> {
     const base = (settings.apiBaseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
     const url = `${base}/chat/completions`;
@@ -494,8 +572,10 @@ export class BuiltinAgentRunner {
     }));
 
     let lastText = "";
+    const readNoteMsgIndices = new Map<string, number>();
 
     for (let step = 0; step < maxSteps; step++) {
+      if (traceCapture) traceCapture.steps = step + 1;
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
@@ -505,7 +585,7 @@ export class BuiltinAgentRunner {
       if (isCloud) {
         headers["X-Verso-Turn"] = String(step);
         headers["X-Verso-Trigger"] = triggerKind;
-        headers["X-Verso-Version"] = this.callbacks.pluginVersion ?? "0.3.1";
+        headers["X-Verso-Version"] = this.callbacks.pluginVersion ?? "0.3.3";
         headers["X-Verso-Locale"] = getLocale();
       }
       const response = await requestUrl({
@@ -581,10 +661,52 @@ export class BuiltinAgentRunner {
         } catch {
           parsedArgs = {};
         }
-        const label = summarizeToolAction(rc.function.name, parsedArgs);
+        const toolName = rc.function.name;
+        const label = summarizeToolAction(toolName, parsedArgs);
         this.store.setWorkingProgressForPath(targetPath, label);
         this.store.addActivity(targetPath, label, "running");
-        const result = await this.executor.execute(rc.function.name, parsedArgs);
+        const result = await this.executor.execute(toolName, parsedArgs);
+
+        if (traceCapture) {
+          if (!result.ok && result.error) {
+            traceCapture.toolErrors.push(`${toolName}: ${result.error.slice(0, 140)}`);
+          }
+          if (toolName === "verso_propose_suggestion" && result.ok) {
+            if (typeof parsedArgs.replacementText === "string") {
+              traceCapture.aiOutput = parsedArgs.replacementText;
+            }
+            if (typeof parsedArgs.rationale === "string") {
+              traceCapture.rationale = parsedArgs.rationale;
+            }
+          } else if (toolName === "verso_edit_note" && result.ok && Array.isArray(parsedArgs.edits)) {
+            const texts = parsedArgs.edits
+              .map((e) =>
+                e && typeof e === "object" && typeof (e as { replacementText?: unknown }).replacementText === "string"
+                  ? (e as { replacementText: string }).replacementText
+                  : "",
+              )
+              .filter(Boolean);
+            if (texts.length > 0) traceCapture.aiOutput = texts.join("\n---\n");
+          } else if (toolName === "verso_reply_comment" && result.ok && !traceCapture.aiOutput) {
+            if (typeof parsedArgs.body === "string") {
+              traceCapture.aiOutput = parsedArgs.body;
+            }
+          }
+        }
+
+        // Collapse older verso_read_note snapshots for the same path so the full note is never duplicated in messages[]
+        if (toolName === "verso_read_note" && result.ok) {
+          const noteKey = String(parsedArgs.path ?? targetPath);
+          const prevIdx = readNoteMsgIndices.get(noteKey);
+          if (prevIdx !== undefined && messages[prevIdx]) {
+            messages[prevIdx].content = JSON.stringify({
+              ok: true,
+              note: "[Earlier note snapshot superseded by newer verso_read_note below]",
+            });
+          }
+          readNoteMsgIndices.set(noteKey, messages.length);
+        }
+
         messages.push({
           role: "tool",
           tool_call_id: rc.id,

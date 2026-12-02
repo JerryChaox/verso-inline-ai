@@ -147,6 +147,8 @@ export default class ObsidianVersoPlugin extends Plugin {
                 decision === "accept" ? "diff_accepted" : "diff_rejected",
                 triggerKind,
                 decision,
+                undefined,
+                suggestion?.commentId,
               );
             }
           });
@@ -655,6 +657,7 @@ export default class ObsidianVersoPlugin extends Plugin {
     triggerKind?: string,
     decision?: string,
     source?: string,
+    taskId?: string,
   ): Promise<void> {
     const s = this.store.settings;
     if (s.engineMode !== "verso_cloud") return;
@@ -678,6 +681,7 @@ export default class ObsidianVersoPlugin extends Plugin {
         },
         body: JSON.stringify({
           eventName,
+          taskId,
           triggerKind,
           decision,
           source,
