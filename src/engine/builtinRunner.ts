@@ -1,10 +1,51 @@
-import { Notice, requestUrl } from "obsidian";
+import { Notice, Platform, requestUrl } from "obsidian";
 import { BUILTIN_SYSTEM_PROMPT, buildReviewPrompt } from "../core/prompt";
 import { VersoToolExecutor } from "../core/tools";
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread, JsonSchemaProperty, ToolDefinition, VersoSettings } from "../types";
 import { isLocalHttpUrl } from "./localDetector";
+
+export interface BuiltinRunnerCallbacks {
+  pluginVersion?: string;
+  onQuotaExhausted?: (plan: string) => void;
+}
+
+function classifyTriggerKind(thread: CommentThread): string {
+  const tgt = thread.target;
+  if (tgt.kind === "pdf") {
+    return tgt.pdfClipImagePath ? "pdf_figure" : "pdf_selection";
+  }
+  if (tgt.kind === "canvas") return "canvas";
+  if (tgt.kind === "files") return "files";
+  return "inline_at";
+}
+
+function generateLocalInstallId(): string {
+  const bytes = new Uint8Array(10);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `inst_${hex}`;
+}
+
+function detectPlatformOs(): string {
+  if (Platform.isMacOS) return "macos";
+  if (Platform.isWin) return "windows";
+  if (Platform.isLinux) return "linux";
+  return "desktop";
+}
+
+class CloudQuotaExhaustedError extends Error {
+  constructor(public readonly plan: string) {
+    super("quota_exhausted");
+  }
+}
 
 interface NormalizedToolCall {
   id: string;
@@ -76,18 +117,105 @@ export class BuiltinAgentRunner {
   constructor(
     private store: VersoStore,
     private executor: VersoToolExecutor,
+    private callbacks: BuiltinRunnerCallbacks = {},
   ) {}
 
+  private async ensureCloudTrialToken(
+    cloudBase: string,
+    triggerKind: string,
+  ): Promise<boolean> {
+    const s = this.store.settings;
+    if (s.cloudToken.trim()) return true;
+    if (s.trialClaimed) {
+      this.callbacks.onQuotaExhausted?.(s.cachedPlan || "trial");
+      return false;
+    }
+
+    const installId = s.installId.trim() || generateLocalInstallId();
+    if (!s.installId) {
+      this.store.updateSettings({ installId });
+    }
+
+    try {
+      const res = await requestUrl({
+        url: `${cloudBase}/v1/trial/claim`,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          installId,
+          pluginVersion: this.callbacks.pluginVersion ?? "0.3.1",
+          locale: getLocale(),
+          os: detectPlatformOs(),
+          triggerKind,
+        }),
+        throw: false,
+      });
+
+      if (res.status === 200) {
+        const json = res.json as {
+          ok?: boolean;
+          token?: string;
+          userId?: string;
+          plan?: string;
+          runsRemaining?: number;
+        };
+        if (json.ok && json.token) {
+          this.store.updateSettings({
+            cloudToken: json.token,
+            cachedUserId: json.userId ?? "",
+            cachedPlan: json.plan ?? "trial",
+            cachedRunsRemaining:
+              typeof json.runsRemaining === "number" ? json.runsRemaining : 50,
+            trialClaimed: true,
+          });
+          new Notice(t("noticeTrialActivated"));
+          return true;
+        }
+      }
+
+      if (res.status === 409) {
+        this.store.updateSettings({ trialClaimed: true, cachedRunsRemaining: 0 });
+        this.callbacks.onQuotaExhausted?.("trial");
+        return false;
+      }
+
+      if (res.status === 429 || res.status === 503) {
+        this.callbacks.onQuotaExhausted?.("trial");
+        return false;
+      }
+    } catch {
+      // Fall through to error notice below
+    }
+
+    return false;
+  }
+
   async runForTarget(targetPath: string, triggerThread: CommentThread): Promise<void> {
-    const rawSettings = this.store.settings;
+    let rawSettings = this.store.settings;
     const isCloud = rawSettings.engineMode === "verso_cloud";
     const cloudBase = rawSettings.cloudWorkerUrl.replace(/\/+$/, "");
+    const triggerKind = classifyTriggerKind(triggerThread);
+
+    // Zero-friction on-demand 50-run trial claim on user's FIRST explicit @ trigger
+    if (isCloud && !rawSettings.cloudToken.trim()) {
+      const claimed = await this.ensureCloudTrialToken(cloudBase, triggerKind);
+      if (!claimed) {
+        this.store.setThreadStatus(triggerThread.id, "open");
+        if (this.store.settings.trialClaimed) return;
+        const msg = t("noticeNeedCloudToken");
+        this.store.addActivity(targetPath, msg, "error", triggerThread.id);
+        new Notice(msg);
+        return;
+      }
+      rawSettings = this.store.settings;
+    }
+
     const effectiveSettings: VersoSettings = isCloud
       ? {
           ...rawSettings,
           apiKey: rawSettings.cloudToken,
           builtinProvider: "openai",
-          model: "deepseek-flash",
+          model: "verso-cloud",
           apiBaseUrl: `${cloudBase}/v1/deepseek`,
         }
       : rawSettings;
@@ -123,7 +251,9 @@ export class BuiltinAgentRunner {
 
     this.store.addActivity(
       targetPath,
-      `Started ${isCloud ? "Verso Cloud" : effectiveSettings.builtinProvider} (${effectiveSettings.model}) for ${pendingHuman.length} thread(s)`,
+      isCloud
+        ? `Started Verso Cloud for ${pendingHuman.length} thread(s)`
+        : `Started ${effectiveSettings.builtinProvider} (${effectiveSettings.model}) for ${pendingHuman.length} thread(s)`,
       "running",
       triggerThread.id,
     );
@@ -155,6 +285,8 @@ export class BuiltinAgentRunner {
           userPrompt,
           tools,
           maxSteps,
+          isCloud,
+          triggerKind,
         );
       }
 
@@ -172,11 +304,21 @@ export class BuiltinAgentRunner {
         triggerThread.id,
       );
 
-      // Refresh cached balance after metered cloud run
+      // Refresh cached runs/balance after metered cloud run
       if (isCloud) {
         void this.refreshCloudBalance();
       }
     } catch (err) {
+      if (err instanceof CloudQuotaExhaustedError) {
+        this.store.updateSettings({ cachedRunsRemaining: 0 });
+        for (const th of this.store.getThreadsForPath(targetPath, false)) {
+          if (th.status === "working") {
+            this.store.setThreadStatus(th.id, "open");
+          }
+        }
+        this.callbacks.onQuotaExhausted?.(err.plan);
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       this.store.addActivity(targetPath, `Error: ${message}`, "error", triggerThread.id);
       new Notice(`Verso: ${message.slice(0, 120)}`);
@@ -200,9 +342,22 @@ export class BuiltinAgentRunner {
         throw: false,
       });
       if (res.status === 200) {
-        const json = res.json as { user?: { balanceUsd?: number; plan?: string; email?: string } };
+        const json = res.json as {
+          user?: {
+            id?: string;
+            balanceUsd?: number;
+            runsRemaining?: number;
+            plan?: string;
+            email?: string;
+          };
+        };
         if (json.user) {
           this.store.updateSettings({
+            cachedUserId: json.user.id ?? this.store.settings.cachedUserId,
+            cachedRunsRemaining:
+              typeof json.user.runsRemaining === "number"
+                ? json.user.runsRemaining
+                : this.store.settings.cachedRunsRemaining,
             cachedBalanceUsd:
               typeof json.user.balanceUsd === "number" ? json.user.balanceUsd : null,
             cachedPlan: json.user.plan ?? this.store.settings.cachedPlan,
@@ -319,6 +474,8 @@ export class BuiltinAgentRunner {
     userPrompt: string,
     tools: ToolDefinition[],
     maxSteps: number,
+    isCloud = false,
+    triggerKind = "inline_at",
   ): Promise<string> {
     const base = (settings.apiBaseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
     const url = `${base}/chat/completions`;
@@ -345,6 +502,12 @@ export class BuiltinAgentRunner {
       if (settings.apiKey.trim()) {
         headers["Authorization"] = `Bearer ${settings.apiKey.trim()}`;
       }
+      if (isCloud) {
+        headers["X-Verso-Turn"] = String(step);
+        headers["X-Verso-Trigger"] = triggerKind;
+        headers["X-Verso-Version"] = this.callbacks.pluginVersion ?? "0.3.1";
+        headers["X-Verso-Locale"] = getLocale();
+      }
       const response = await requestUrl({
         url,
         method: "POST",
@@ -358,8 +521,34 @@ export class BuiltinAgentRunner {
         throw: false,
       });
 
+      if (isCloud) {
+        const hdrs = response.headers ?? {};
+        const runsRaw = hdrs["x-verso-runs-remaining"] ?? hdrs["X-Verso-Runs-Remaining"];
+        const planRaw = hdrs["x-verso-plan"] ?? hdrs["X-Verso-Plan"];
+        if (runsRaw !== undefined) {
+          const parsedRuns = parseInt(String(runsRaw), 10);
+          if (!Number.isNaN(parsedRuns)) {
+            this.store.updateSettings({
+              cachedRunsRemaining: parsedRuns,
+              cachedPlan: planRaw ? String(planRaw) : this.store.settings.cachedPlan,
+            });
+          }
+        }
+      }
+
+      if (response.status === 402 && isCloud) {
+        let plan = this.store.settings.cachedPlan || "trial";
+        try {
+          const body = response.json as { plan?: string };
+          if (body?.plan) plan = body.plan;
+        } catch {
+          // ignore
+        }
+        throw new CloudQuotaExhaustedError(plan);
+      }
+
       if (response.status >= 400) {
-        throw new Error(`OpenAI HTTP ${response.status}: ${response.text.slice(0, 300)}`);
+        throw new Error(`HTTP ${response.status}: ${response.text.slice(0, 300)}`);
       }
 
       const json = response.json as {

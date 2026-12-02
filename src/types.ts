@@ -125,6 +125,10 @@ export interface VersoSettings {
   cachedUserEmail: string;
   cachedPlan: string;
   cachedBalanceUsd: number | null;
+  cachedRunsRemaining: number | null;
+  cachedUserId: string;
+  installId: string;
+  trialClaimed: boolean;
   activeLocalAi: LocalAiKind;
   activeLocalAiLabel: string;
   ollamaBaseUrl: string;
@@ -149,7 +153,7 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   builtinProvider: "openai",
   apiKey: "",
   apiBaseUrl: "",
-  model: "deepseek-flash",
+  model: "verso-cloud",
   maxAgentSteps: 12,
   mcpEnabled: true,
   mcpHost: "127.0.0.1",
@@ -164,6 +168,10 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   cachedUserEmail: "",
   cachedPlan: "",
   cachedBalanceUsd: null,
+  cachedRunsRemaining: null,
+  cachedUserId: "",
+  installId: "",
+  trialClaimed: false,
   activeLocalAi: "none",
   activeLocalAiLabel: "",
   ollamaBaseUrl: "http://127.0.0.1:11434",

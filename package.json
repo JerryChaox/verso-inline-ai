@@ -1,6 +1,6 @@
 {
   "name": "verso-inline-ai",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Document-native @ inline AI editing with rendered diffs, interactive HTML artifacts, and spatial Canvas orchestration.",
   "main": "main.js",
   "scripts": {

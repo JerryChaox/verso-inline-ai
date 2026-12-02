@@ -1,7 +1,7 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { ConnectionTestResult } from "../engine/localDetector";
 import { VersoMcpServer } from "../engine/mcpServer";
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 import { VersoStore } from "../state/store";
 import {
   BuiltinProvider,
@@ -44,6 +44,10 @@ export class VersoSettingTab extends PluginSettingTab {
     private callbacks: SettingsTabCallbacks,
   ) {
     super(app, plugin);
+  }
+
+  selectTab(tab: SettingsTabSection): void {
+    this.activeTab = tab;
   }
 
   private resolveInitialTab(): SettingsTabSection {
@@ -130,15 +134,38 @@ export class VersoSettingTab extends PluginSettingTab {
     const isActivated = Boolean(s.cloudToken.trim());
     const isCloudActive = s.engineMode === "verso_cloud" && s.activeLocalAi === "none";
     const cloudBase = (s.cloudWorkerUrl || DEFAULT_VERSO_CLOUD_URL).replace(/\/+$/, "");
+    const activateParams = new URLSearchParams({
+      lang: getLocale(),
+      src: "settings",
+    });
+    if (s.cachedUserId) activateParams.set("trial", s.cachedUserId);
+    const activateUrl = `${cloudBase}/activate?${activateParams.toString()}`;
 
     if (isActivated) {
-      const email = s.cachedUserEmail || "Pro";
+      const planLabel =
+        s.cachedPlan === "trial"
+          ? getLocale() === "zh"
+            ? "免费试用"
+            : "Free Trial"
+          : s.cachedPlan === "pack_1000"
+            ? getLocale() === "zh"
+              ? "按次充值包"
+              : "Credit Pack"
+            : s.cachedPlan === "pro_monthly"
+              ? "Verso Cloud Pro"
+              : s.cachedUserEmail || "Verso Cloud";
+
       const desc =
-        s.cachedPlan === "unlimited_pro"
-          ? t("cloudStatusUnlimited", { email })
-          : s.cachedBalanceUsd !== null
-            ? t("cloudStatusBalance", { email, balance: s.cachedBalanceUsd.toFixed(2) })
-            : t("cloudStatusConnected", { email });
+        s.cachedRunsRemaining !== null
+          ? t("cloudStatusRuns", { label: planLabel, runs: s.cachedRunsRemaining })
+          : s.cachedPlan === "unlimited_pro"
+            ? t("cloudStatusUnlimited", { email: s.cachedUserEmail || "Pro" })
+            : s.cachedBalanceUsd !== null
+              ? t("cloudStatusBalance", {
+                  email: s.cachedUserEmail || "Cloud",
+                  balance: s.cachedBalanceUsd.toFixed(2),
+                })
+              : t("cloudStatusConnected", { email: planLabel });
 
       new Setting(parent)
         .setName(t("cloudAccountName"))
@@ -152,6 +179,11 @@ export class VersoSettingTab extends PluginSettingTab {
           });
         })
         .addButton((btn) =>
+          btn.setButtonText(t("btnActivateBrowser")).onClick(() => {
+            window.open(activateUrl, "_blank");
+          }),
+        )
+        .addButton((btn) =>
           btn.setButtonText(t("btnRefresh")).onClick(async () => {
             await this.callbacks.onRefreshCloudBalance();
             this.display();
@@ -164,7 +196,6 @@ export class VersoSettingTab extends PluginSettingTab {
           }),
         );
     } else {
-      let tokenDraft = "";
       new Setting(parent)
         .setName(t("cloudAccountName"))
         .setDesc(t("cloudSignInDesc"))
@@ -173,40 +204,30 @@ export class VersoSettingTab extends PluginSettingTab {
             .setCta()
             .setButtonText(t("btnActivateBrowser"))
             .onClick(() => {
-              window.open(`${cloudBase}/activate`, "_blank");
+              window.open(activateUrl, "_blank");
             }),
-        );
-
-      new Setting(parent)
-        .setName(t("proTokenName"))
-        .addText((text) => {
-          text.inputEl.type = "password";
-          text.setPlaceholder("vs_...").onChange((v) => {
-            tokenDraft = v.trim();
-          });
-        })
-        .addButton((btn) =>
-          btn.setButtonText(t("btnActivate")).onClick(async () => {
-            if (!tokenDraft) {
-              new Notice(t("proTokenMissing"));
-              return;
-            }
-            const ok = await this.callbacks.onActivateCloud(tokenDraft);
-            if (ok) this.display();
-          }),
         );
     }
 
+    // Token import row (kept available so trial users who top up can also paste token manually)
+    let tokenDraft = "";
     new Setting(parent)
-      .setName(t("modelName"))
-      .setDesc(t("modelDesc"))
-      .addDropdown((dd) =>
-        dd
-          .addOption("deepseek-flash", "DeepSeek Flash (deepseek-flash)")
-          .setValue("deepseek-flash")
-          .onChange((val) => {
-            this.store.updateSettings({ builtinProvider: "openai", model: val });
-          }),
+      .setName(t("proTokenName"))
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text.setPlaceholder("vs_...").onChange((v) => {
+          tokenDraft = v.trim();
+        });
+      })
+      .addButton((btn) =>
+        btn.setButtonText(t("btnActivate")).onClick(async () => {
+          if (!tokenDraft) {
+            new Notice(t("proTokenMissing"));
+            return;
+          }
+          const ok = await this.callbacks.onActivateCloud(tokenDraft);
+          if (ok) this.display();
+        }),
       );
   }
 
