@@ -174,7 +174,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   opacity: 0.78;
-  text-decoration-line: line-through;
+  text-decoration: line-through;
 }
 
 .verso-diff-source-body {
@@ -192,7 +192,7 @@
 
 .verso-diff-source-body p,
 .verso-diff-source-body li {
-  text-decoration-line: line-through;
+  text-decoration: line-through;
 }
 
 /* Proposed (New Content) — Emerald Left Gutter Bar, Fully Rendered by Default */

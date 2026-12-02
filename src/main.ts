@@ -69,7 +69,29 @@ export default class ObsidianVersoPlugin extends Plugin {
     });
 
     this.vaultBridge = new ObsidianVaultBridge(this.app);
-    this.toolExecutor = new VersoToolExecutor(this.store, this.vaultBridge);
+    this.toolExecutor = new VersoToolExecutor(
+      this.store,
+      this.vaultBridge,
+      async (url, token, body) => {
+        const res = await requestUrl({
+          url,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body,
+          throw: false,
+        });
+        let parsed: unknown = null;
+        try {
+          parsed = res.json;
+        } catch {
+          parsed = null;
+        }
+        return { ok: res.status >= 200 && res.status < 300, status: res.status, json: parsed };
+      },
+    );
     this.builtinRunner = new BuiltinAgentRunner(this.store, this.toolExecutor, {
       pluginVersion: this.manifest.version,
       onQuotaExhausted: (plan) => this.openQuotaExhaustedModal(plan),

@@ -31,10 +31,10 @@ export interface InlineExtensionCallbacks {
 
 class DraftHintWidget extends WidgetType {
   toDOM(): HTMLElement {
-    const span = document.createElement("span");
-    span.className = "verso-inline-hint";
-    span.textContent = t("inlineDraftHint");
-    return span;
+    return createSpan({
+      cls: "verso-inline-hint",
+      text: t("inlineDraftHint"),
+    });
   }
 }
 
@@ -51,11 +51,11 @@ class WorkingBadgeWidget extends WidgetType {
   }
 
   toDOM(): HTMLElement {
-    const span = document.createElement("span");
-    span.className = "verso-working-pill";
-    span.setAttribute("data-comment-id", this.commentId);
-    span.textContent = `✦ ${this.label}`;
-    return span;
+    return createSpan({
+      cls: "verso-working-pill",
+      text: `✦ ${this.label}`,
+      attr: { "data-comment-id": this.commentId },
+    });
   }
 }
 
@@ -76,27 +76,26 @@ class ClarificationWidget extends WidgetType {
   }
 
   toDOM(): HTMLElement {
-    const card = document.createElement("div");
-    card.className = "verso-clarification-card";
+    const card = createDiv({ cls: "verso-clarification-card" });
 
-    const header = document.createElement("div");
-    header.className = "verso-clarification-header";
-    header.textContent = t("inlineAwaitingTitle");
-    card.appendChild(header);
+    card.createDiv({
+      cls: "verso-clarification-header",
+      text: t("inlineAwaitingTitle"),
+    });
 
     const lastAi = [...this.thread.messages].reverse().find((m) => m.author === "ai");
-    const body = document.createElement("div");
-    body.className = "verso-clarification-body";
-    body.textContent = lastAi?.text ?? "";
-    card.appendChild(body);
+    card.createDiv({
+      cls: "verso-clarification-body",
+      text: lastAi?.text ?? "",
+    });
 
-    const form = document.createElement("div");
-    form.className = "verso-clarification-actions";
+    const form = card.createDiv({ cls: "verso-clarification-actions" });
 
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "verso-clarification-input";
-    input.placeholder = t("inlineReplyPlaceholder");
+    const input = form.createEl("input", {
+      cls: "verso-clarification-input",
+      type: "text",
+      placeholder: t("inlineReplyPlaceholder"),
+    });
     input.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
       if (ev.key === "Enter" && input.value.trim()) {
@@ -104,11 +103,11 @@ class ClarificationWidget extends WidgetType {
         this.callbacks.onReplyThread(this.thread.id, input.value.trim());
       }
     });
-    form.appendChild(input);
 
-    const sendBtn = document.createElement("button");
-    sendBtn.className = "verso-btn verso-btn-primary";
-    sendBtn.textContent = t("inlineReplyBtn");
+    const sendBtn = form.createEl("button", {
+      cls: "verso-btn verso-btn-primary",
+      text: t("inlineReplyBtn"),
+    });
     sendBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -116,19 +115,17 @@ class ClarificationWidget extends WidgetType {
         this.callbacks.onReplyThread(this.thread.id, input.value.trim());
       }
     });
-    form.appendChild(sendBtn);
 
-    const resolveBtn = document.createElement("button");
-    resolveBtn.className = "verso-btn";
-    resolveBtn.textContent = t("inlineResolveBtn");
+    const resolveBtn = form.createEl("button", {
+      cls: "verso-btn",
+      text: t("inlineResolveBtn"),
+    });
     resolveBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       this.callbacks.onResolveThread(this.thread.id);
     });
-    form.appendChild(resolveBtn);
 
-    card.appendChild(form);
     return card;
   }
 
@@ -186,78 +183,72 @@ class SuggestionDiffWidget extends WidgetType {
     this.renderComp = new Component();
     this.renderComp.load();
 
-    const wrap = document.createElement("div");
-    wrap.className = "verso-suggestion-block verso-suggestion-card";
-    wrap.setAttribute("data-suggestion-id", this.suggestion.id);
+    const wrap = createDiv({
+      cls: "verso-suggestion-block verso-suggestion-card",
+      attr: { "data-suggestion-id": this.suggestion.id },
+    });
 
     // 1. Compact top bar with rationale + Accept / Reject buttons
-    const bar = document.createElement("div");
-    bar.className = "verso-suggestion-bar";
+    const bar = wrap.createDiv({ cls: "verso-suggestion-bar" });
 
-    const title = document.createElement("span");
-    title.className = "verso-suggestion-title";
-    title.textContent = this.suggestion.rationale
-      ? `✦ ${this.suggestion.rationale}`
-      : t("diffDefaultTitle");
-    bar.appendChild(title);
+    bar.createSpan({
+      cls: "verso-suggestion-title",
+      text: this.suggestion.rationale
+        ? `✦ ${this.suggestion.rationale}`
+        : t("diffDefaultTitle"),
+    });
 
-    const actions = document.createElement("div");
-    actions.className = "verso-suggestion-actions";
+    const actions = bar.createDiv({ cls: "verso-suggestion-actions" });
 
-    const acceptBtn = document.createElement("button");
-    acceptBtn.className = "verso-btn verso-btn-accept";
-    acceptBtn.textContent = t("diffAccept");
+    const acceptBtn = actions.createEl("button", {
+      cls: "verso-btn verso-btn-accept",
+      text: t("diffAccept"),
+    });
     acceptBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       this.callbacks.onReviewSuggestion(this.suggestion.id, "accept");
     });
 
-    const rejectBtn = document.createElement("button");
-    rejectBtn.className = "verso-btn verso-btn-reject";
-    rejectBtn.textContent = t("diffReject");
+    const rejectBtn = actions.createEl("button", {
+      cls: "verso-btn verso-btn-reject",
+      text: t("diffReject"),
+    });
     rejectBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       this.callbacks.onReviewSuggestion(this.suggestion.id, "reject");
     });
 
-    actions.appendChild(acceptBtn);
-    actions.appendChild(rejectBtn);
-    bar.appendChild(actions);
-    wrap.appendChild(bar);
-
     // 2. Original / Source section — collapsed by default with coral left gutter bar
     const sourceText = this.suggestion.targetText;
     const sourceLineCount = Math.max(1, sourceText.split("\n").length);
-    const sourceWrap = document.createElement("div");
-    sourceWrap.className = "verso-diff-section verso-diff-source-wrap";
+    const sourceWrap = wrap.createDiv({ cls: "verso-diff-section verso-diff-source-wrap" });
 
-    const sourceToggle = document.createElement("button");
-    sourceToggle.type = "button";
-    sourceToggle.className = "verso-diff-source-toggle";
+    const sourceToggle = sourceWrap.createEl("button", {
+      cls: "verso-diff-source-toggle",
+      type: "button",
+    });
 
-    const chevron = document.createElement("span");
-    chevron.className = "verso-diff-chevron";
-    chevron.textContent = "▸";
+    const chevron = sourceToggle.createSpan({
+      cls: "verso-diff-chevron",
+      text: "▸",
+    });
 
-    const sourceBadge = document.createElement("span");
-    sourceBadge.className = "verso-diff-pill verso-diff-pill-source";
-    sourceBadge.textContent = t("diffOriginal");
+    sourceToggle.createSpan({
+      cls: "verso-diff-pill verso-diff-pill-source",
+      text: t("diffOriginal"),
+    });
 
-    const sourceSummary = document.createElement("span");
-    sourceSummary.className = "verso-diff-source-summary";
-    sourceSummary.textContent =
-      sourceLineCount > 1
-        ? `${t("diffExpandOriginal", { count: sourceLineCount })} · ${summarizeSourceLine(sourceText)}`
-        : summarizeSourceLine(sourceText);
+    sourceToggle.createSpan({
+      cls: "verso-diff-source-summary",
+      text:
+        sourceLineCount > 1
+          ? `${t("diffExpandOriginal", { count: sourceLineCount })} · ${summarizeSourceLine(sourceText)}`
+          : summarizeSourceLine(sourceText),
+    });
 
-    sourceToggle.appendChild(chevron);
-    sourceToggle.appendChild(sourceBadge);
-    sourceToggle.appendChild(sourceSummary);
-
-    const sourceBody = document.createElement("div");
-    sourceBody.className = "verso-diff-source-body markdown-rendered";
+    const sourceBody = sourceWrap.createDiv({ cls: "verso-diff-source-body markdown-rendered" });
     let sourceRendered = false;
 
     sourceToggle.addEventListener("click", (ev) => {
@@ -277,24 +268,18 @@ class SuggestionDiffWidget extends WidgetType {
       }
     });
 
-    sourceWrap.appendChild(sourceToggle);
-    sourceWrap.appendChild(sourceBody);
-    wrap.appendChild(sourceWrap);
-
     // 3. Proposed / New content section — richly rendered by default with emerald left gutter bar
-    const proposedWrap = document.createElement("div");
-    proposedWrap.className = "verso-diff-section verso-diff-proposed-wrap";
+    const proposedWrap = wrap.createDiv({ cls: "verso-diff-section verso-diff-proposed-wrap" });
 
-    const proposedMeta = document.createElement("div");
-    proposedMeta.className = "verso-diff-proposed-meta";
-    const addedBadge = document.createElement("span");
-    addedBadge.className = "verso-diff-pill verso-diff-pill-added";
-    addedBadge.textContent = t("diffAdded");
-    proposedMeta.appendChild(addedBadge);
-    proposedWrap.appendChild(proposedMeta);
+    const proposedMeta = proposedWrap.createDiv({ cls: "verso-diff-proposed-meta" });
+    proposedMeta.createSpan({
+      cls: "verso-diff-pill verso-diff-pill-added",
+      text: t("diffAdded"),
+    });
 
-    const proposedBody = document.createElement("div");
-    proposedBody.className = "verso-diff-proposed-body markdown-rendered";
+    const proposedBody = proposedWrap.createDiv({
+      cls: "verso-diff-proposed-body markdown-rendered",
+    });
     renderRichContent(
       this.app,
       this.suggestion.replacementText,
@@ -302,9 +287,7 @@ class SuggestionDiffWidget extends WidgetType {
       this.suggestion.notePath,
       this.renderComp,
     );
-    proposedWrap.appendChild(proposedBody);
 
-    wrap.appendChild(proposedWrap);
     return wrap;
   }
 

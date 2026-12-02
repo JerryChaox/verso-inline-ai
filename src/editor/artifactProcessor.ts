@@ -58,8 +58,8 @@ function wrapArtifactHtml(rawHtml: string, frameId: string): string {
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(report).observe(document.documentElement);
   }
-  setTimeout(report, 120);
-  setTimeout(report, 450);
+  window.setTimeout(report, 120);
+  window.setTimeout(report, 450);
 })();
 </script>`;
 
@@ -109,7 +109,7 @@ export function registerVersoArtifactProcessor(
     const iframe = frameMap.get(data.frameId);
     if (!iframe) return;
     const clamped = Math.max(180, Math.min(data.height + 8, 1200));
-    iframe.style.height = `${clamped}px`;
+    iframe.setCssStyles({ height: `${clamped}px` });
   });
 
   register("verso-artifact", async (source, el) => {
@@ -142,7 +142,7 @@ export function registerVersoArtifactProcessor(
         title: parsed.title,
       },
     });
-    iframe.style.height = `${parsed.height ?? 340}px`;
+    iframe.setCssStyles({ height: `${parsed.height ?? 340}px` });
     frameMap.set(frameId, iframe);
 
     let lastHtml = "";

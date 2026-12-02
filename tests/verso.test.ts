@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+
+// Provide window timer shim for Vitest Node environment (Obsidian plugin uses window.setTimeout)
+if (typeof (globalThis as { window?: unknown }).window === "undefined") {
+  (globalThis as { window?: unknown }).window = globalThis;
+}
 import {
   domBoxToPdfRect,
   formatPdfFigureClip,

@@ -84,10 +84,12 @@ export class VersoPdfBridge {
       const startY = ev.clientY - pageRect.top;
 
       const marqueeEl = pageEl.createDiv({ cls: "verso-pdf-marquee" });
-      marqueeEl.style.left = `${startX}px`;
-      marqueeEl.style.top = `${startY}px`;
-      marqueeEl.style.width = "0px";
-      marqueeEl.style.height = "0px";
+      marqueeEl.setCssStyles({
+        left: `${startX}px`,
+        top: `${startY}px`,
+        width: "0px",
+        height: "0px",
+      });
 
       this.drag = { pageEl, pageNum, pdfFile, startX, startY, marqueeEl };
     });
@@ -102,10 +104,12 @@ export class VersoPdfBridge {
       const width = Math.abs(curX - this.drag.startX);
       const height = Math.abs(curY - this.drag.startY);
 
-      this.drag.marqueeEl.style.left = `${left}px`;
-      this.drag.marqueeEl.style.top = `${top}px`;
-      this.drag.marqueeEl.style.width = `${width}px`;
-      this.drag.marqueeEl.style.height = `${height}px`;
+      this.drag.marqueeEl.setCssStyles({
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${width}px`,
+        height: `${height}px`,
+      });
     });
 
     this.plugin.registerDomEvent(document, "mouseup", (ev: MouseEvent) => {
@@ -465,8 +469,10 @@ export class VersoPdfBridge {
       cls: "verso-pdf-action-bar",
       attr: { "data-verso-bar": "crop" },
     });
-    pill.style.left = `${Math.min(Math.max(12, pageRect.left + box.left), window.innerWidth - 260)}px`;
-    pill.style.top = `${Math.min(pageRect.top + box.top + box.height + 8, window.innerHeight - 54)}px`;
+    pill.setCssStyles({
+      left: `${Math.min(Math.max(12, pageRect.left + box.left), window.innerWidth - 260)}px`,
+      top: `${Math.min(pageRect.top + box.top + box.height + 8, window.innerHeight - 54)}px`,
+    });
 
     const clipBtn = pill.createEl("button", {
       cls: "verso-pdf-action-btn",
@@ -536,7 +542,7 @@ export class VersoPdfBridge {
     const sh = Math.min(canvas.height - sy, Math.max(8, Math.round(box.height * scaleY)));
     if (sw <= 4 || sh <= 4) return null;
 
-    const out = document.createElement("canvas");
+    const out = createEl("canvas");
     out.width = sw;
     out.height = sh;
     const ctx = out.getContext("2d");
@@ -618,10 +624,12 @@ export class VersoPdfBridge {
         for (const hit of pageHits) {
           const pct = pdfRectToPercentBox(hit.rect, rect.width, rect.height);
           const boxEl = pageEl.createDiv({ cls: "verso-pdf-backlink-box" });
-          boxEl.style.left = `${pct.leftPct.toFixed(2)}%`;
-          boxEl.style.top = `${pct.topPct.toFixed(2)}%`;
-          boxEl.style.width = `${pct.widthPct.toFixed(2)}%`;
-          boxEl.style.height = `${pct.heightPct.toFixed(2)}%`;
+          boxEl.setCssStyles({
+            left: `${pct.leftPct.toFixed(2)}%`,
+            top: `${pct.topPct.toFixed(2)}%`,
+            width: `${pct.widthPct.toFixed(2)}%`,
+            height: `${pct.heightPct.toFixed(2)}%`,
+          });
           boxEl.setAttr("title", `${t("pdfJumpBackHint")} (${hit.noteBasename})`);
 
           const badge = boxEl.createSpan({
@@ -731,10 +739,12 @@ export class VersoPdfBridge {
       this.pendingFlash = null;
       const pct = pdfRectToPercentBox(pending.rect, r.width, r.height);
       const flashEl = pageEl.createDiv({ cls: "verso-pdf-flash-box" });
-      flashEl.style.left = `${pct.leftPct.toFixed(2)}%`;
-      flashEl.style.top = `${pct.topPct.toFixed(2)}%`;
-      flashEl.style.width = `${pct.widthPct.toFixed(2)}%`;
-      flashEl.style.height = `${pct.heightPct.toFixed(2)}%`;
+      flashEl.setCssStyles({
+        left: `${pct.leftPct.toFixed(2)}%`,
+        top: `${pct.topPct.toFixed(2)}%`,
+        width: `${pct.widthPct.toFixed(2)}%`,
+        height: `${pct.heightPct.toFixed(2)}%`,
+      });
       flashEl.scrollIntoView({ behavior: "smooth", block: "center" });
       window.setTimeout(() => flashEl.remove(), 1800);
       return;

@@ -346,10 +346,17 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   },
 ];
 
+export type CloudToolPostFn = (
+  url: string,
+  token: string,
+  body: string,
+) => Promise<{ ok: boolean; status: number; json: unknown }>;
+
 export class VersoToolExecutor {
   constructor(
     private store: VersoStore,
     private vault: VaultBridge,
+    private postCloudTool?: CloudToolPostFn,
   ) {}
 
   getDefinitions(includeWaitForTasks = true, includeCloudTools = false): ToolDefinition[] {
@@ -875,15 +882,18 @@ export class VersoToolExecutor {
         error: "Verso Cloud token is not configured. Activate Verso Pro in settings.",
       };
     }
-    const res = await fetch(`${base}/v1/tools/${slug}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(args),
-    });
-    const json = (await res.json()) as ToolCallResult & { error?: string };
+    if (!this.postCloudTool) {
+      return {
+        ok: false,
+        error: "Cloud HTTP client is not configured.",
+      };
+    }
+    const res = await this.postCloudTool(
+      `${base}/v1/tools/${slug}`,
+      token,
+      JSON.stringify(args),
+    );
+    const json = (res.json ?? {}) as ToolCallResult & { error?: string };
     if (!res.ok) {
       return { ok: false, error: json.error ?? `Verso Cloud tool HTTP ${res.status}` };
     }

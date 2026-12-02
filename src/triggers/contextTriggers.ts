@@ -457,8 +457,7 @@ export class VersoContextTriggers {
       const capturedRect = this.handlers.extractPdfSelectionRect?.(domSel, pageNum) ?? null;
 
       const bar = document.body.createDiv({ cls: "verso-pdf-action-bar" });
-      bar.style.left = `${leftPx}px`;
-      bar.style.top = `${topPx}px`;
+      bar.setCssStyles({ left: `${leftPx}px`, top: `${topPx}px` });
       bar.addEventListener("mousedown", (mdEv) => {
         mdEv.preventDefault();
         mdEv.stopPropagation();
@@ -497,8 +496,7 @@ export class VersoContextTriggers {
       text: t("floatingAskBtn"),
       attr: { type: "button" },
     });
-    btn.style.left = `${leftPx}px`;
-    btn.style.top = `${topPx}px`;
+    btn.setCssStyles({ left: `${leftPx}px`, top: `${topPx}px` });
 
     btn.addEventListener("click", (clickEv) => {
       clickEv.preventDefault();

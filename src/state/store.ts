@@ -20,7 +20,7 @@ type StoreListener = () => void;
 
 interface Waiter {
   resolve: (events: QueuedWakeupEvent[]) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: number;
 }
 
 export function createId(prefix: string): string {
@@ -39,7 +39,7 @@ export class VersoStore {
   private externalQueue: QueuedWakeupEvent[] = [];
   private externalWaiters: Waiter[] = [];
   private persistFn: (data: PersistedData) => Promise<void>;
-  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveTimer: number | null = null;
 
   constructor(
     initial: Partial<PersistedData> | null,
@@ -74,8 +74,8 @@ export class VersoStore {
   }
 
   private scheduleSave(): void {
-    if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => {
+    if (this.saveTimer) window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
       void this.flushSave();
     }, 200);
@@ -83,7 +83,7 @@ export class VersoStore {
 
   async flushSave(): Promise<void> {
     if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
+      window.clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
     await this.persistFn({
@@ -279,7 +279,7 @@ export class VersoStore {
     };
     if (this.externalWaiters.length > 0) {
       const waiter = this.externalWaiters.shift()!;
-      clearTimeout(waiter.timer);
+      window.clearTimeout(waiter.timer);
       waiter.resolve([ev]);
     } else {
       this.externalQueue.push(ev);
@@ -326,7 +326,7 @@ export class VersoStore {
     }
 
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
+      const timer = window.setTimeout(() => {
         const idx = this.externalWaiters.findIndex((w) => w.timer === timer);
         if (idx >= 0) this.externalWaiters.splice(idx, 1);
         resolve([]);
@@ -338,7 +338,7 @@ export class VersoStore {
   disposeWaiters(): void {
     while (this.externalWaiters.length > 0) {
       const waiter = this.externalWaiters.shift()!;
-      clearTimeout(waiter.timer);
+      window.clearTimeout(waiter.timer);
       waiter.resolve([]);
     }
   }
