@@ -67,7 +67,7 @@ Every model turn and tool call is then metered atomically in Cloudflare D1 (`usa
 
 Two ways — pick whichever fits your flow:
 1. **Direct CLI wakeup from Obsidian Settings** (zero background process):
-   Click **"Apply Pi Agent Preset"** in Obsidian → Settings → Verso Inline Agent. Whenever you hit Enter on `@ ...`, Obsidian automatically wakes `pi --print --session-id verso-{{slug}}`.
+   Click **"Apply Pi Agent Preset"** in Obsidian → Settings → Verso Inline. Whenever you hit Enter on `@ ...`, Obsidian automatically wakes `pi --print --session-id verso-{{slug}}`.
 2. **Always-on Pi Collaborator Daemon**:
    ```bash
    PI_MODEL="google/gemini-2.5-pro" node pi-integration/verso-pi-daemon.mjs

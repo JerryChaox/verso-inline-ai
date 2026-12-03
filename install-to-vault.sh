@@ -23,4 +23,4 @@ else
   echo "Symlinked verso-inline-ai into: $DEST_DIR"
 fi
 
-echo "Done! Reload Community Plugins in Obsidian and enable 'Verso Inline AI'."
+echo "Done! Reload Community Plugins in Obsidian and enable 'Verso Inline'."
