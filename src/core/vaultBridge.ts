@@ -1,9 +1,11 @@
 import { App, MarkdownView, TFile, normalizePath } from "obsidian";
 import { ComputedRangeEdit } from "./revision";
+import { scoreVaultPathAndMetadata, tokenizeVaultQuery } from "./vaultSearch";
 
 export interface VaultSearchHit {
   path: string;
   basename: string;
+  extension?: string;
   headings: string[];
   tags: string[];
   snippet: string;
@@ -18,6 +20,8 @@ export interface FileContextInfo {
 }
 
 export interface VaultBridge {
+  getVaultName?(): string;
+  listTopLevelFolders?(): string[];
   readFile(path: string): Promise<string | null>;
   writeFile(path: string, content: string): Promise<void>;
   applyNoteRangeEdits(path: string, ranges: ComputedRangeEdit[], fallbackContent: string): Promise<void>;
@@ -45,6 +49,22 @@ const TEXT_EXTENSIONS = new Set([
 
 export class ObsidianVaultBridge implements VaultBridge {
   constructor(private app: App) {}
+
+  getVaultName(): string {
+    return this.app.vault.getName();
+  }
+
+  listTopLevelFolders(): string[] {
+    const folders = new Set<string>();
+    for (const file of this.app.vault.getFiles()) {
+      const idx = file.path.indexOf("/");
+      if (idx > 0) {
+        const top = file.path.slice(0, idx);
+        if (!top.startsWith(".")) folders.add(top);
+      }
+    }
+    return Array.from(folders).sort().slice(0, 30);
+  }
 
   private async ensureParentFolders(path: string): Promise<void> {
     const normalized = normalizePath(path);
@@ -118,58 +138,83 @@ export class ObsidianVaultBridge implements VaultBridge {
   }
 
   async searchVault(query: string, limit: number): Promise<VaultSearchHit[]> {
-    const terms = query
-      .toLowerCase()
-      .split(/\s+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length > 1);
+    const terms = tokenizeVaultQuery(query);
     if (terms.length === 0) return [];
 
-    const files = this.app.vault.getMarkdownFiles();
+    const vaultName = this.getVaultName();
+    const allFiles = this.app.vault.getFiles();
     const scored: Array<{ score: number; hit: VaultSearchHit }> = [];
 
-    for (const file of files) {
-      const cache = this.app.metadataCache.getFileCache(file);
-      const headings = (cache?.headings ?? []).map((h) => h.heading);
-      const tags = (cache?.tags ?? []).map((t) => t.tag);
-      const titleLower = file.basename.toLowerCase();
-      const headingLower = headings.join(" ").toLowerCase();
-      const tagLower = tags.join(" ").toLowerCase();
-
-      let score = 0;
-      for (const term of terms) {
-        if (titleLower.includes(term)) score += 6;
-        if (headingLower.includes(term)) score += 3;
-        if (tagLower.includes(term)) score += 3;
+    for (const file of allFiles) {
+      const ext = file.extension.toLowerCase();
+      if (ext !== "md" && ext !== "pdf" && ext !== "canvas" && ext !== "txt") {
+        continue;
       }
 
-      const content = await this.app.vault.cachedRead(file);
-      const contentLower = content.toLowerCase();
-      let firstMatchPos = -1;
-      for (const term of terms) {
-        const idx = contentLower.indexOf(term);
-        if (idx !== -1) {
-          score += 2;
-          if (firstMatchPos === -1 || idx < firstMatchPos) firstMatchPos = idx;
-        }
-      }
+      if (ext === "md") {
+        const cache = this.app.metadataCache.getFileCache(file);
+        const headings = (cache?.headings ?? []).map((h) => h.heading);
+        const tags = (cache?.tags ?? []).map((t) => t.tag);
 
-      if (score > 0) {
-        const start = Math.max(0, firstMatchPos - 100);
-        const snippet = content
-          .slice(start, start + 360)
-          .replace(/\s+/g, " ")
-          .trim();
-        scored.push({
-          score,
-          hit: {
-            path: file.path,
-            basename: file.basename,
-            headings: headings.slice(0, 8),
-            tags: tags.slice(0, 8),
-            snippet,
-          },
+        let score = scoreVaultPathAndMetadata({
+          terms,
+          path: file.path,
+          basename: file.basename,
+          headings,
+          tags,
+          vaultName,
         });
+
+        const content = await this.app.vault.cachedRead(file);
+        const contentLower = content.toLowerCase();
+        let firstMatchPos = -1;
+        for (const term of terms) {
+          const idx = contentLower.indexOf(term);
+          if (idx !== -1) {
+            score += 2;
+            if (firstMatchPos === -1 || idx < firstMatchPos) firstMatchPos = idx;
+          }
+        }
+
+        if (score > 0) {
+          const start = Math.max(0, firstMatchPos - 100);
+          const snippet = content
+            .slice(start, start + 360)
+            .replace(/\s+/g, " ")
+            .trim();
+          scored.push({
+            score,
+            hit: {
+              path: file.path,
+              basename: file.basename,
+              extension: ext,
+              headings: headings.slice(0, 8),
+              tags: tags.slice(0, 8),
+              snippet,
+            },
+          });
+        }
+      } else {
+        // Index PDF, Canvas, and TXT files by folder path & filename without slow binary reads
+        const score = scoreVaultPathAndMetadata({
+          terms,
+          path: file.path,
+          basename: file.basename,
+          vaultName,
+        });
+        if (score > 0) {
+          scored.push({
+            score,
+            hit: {
+              path: file.path,
+              basename: file.basename,
+              extension: ext,
+              headings: [],
+              tags: [],
+              snippet: `[${ext.toUpperCase()} file: ${file.path}]`,
+            },
+          });
+        }
       }
     }
 

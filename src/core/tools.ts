@@ -175,7 +175,7 @@ export const VERSO_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "verso_search_vault",
     description:
-      "Search Markdown notes across the user's Obsidian vault by title, headings, tags, and content snippets to ground research and citations.",
+      "Search across the user's Obsidian vault (Markdown notes, folder paths, and PDF/Canvas filenames) by folder/path, title, headings, tags, and content snippets to ground research and citations.",
     inputSchema: {
       type: "object",
       properties: {
@@ -612,9 +612,14 @@ export class VersoToolExecutor {
     });
     const pendingSuggestions = this.store.getPendingSuggestions(path);
 
+    const vaultName = this.vault.getVaultName?.();
+    const topFolders = this.vault.listTopLevelFolders?.();
+
     return {
       ok: true,
       data: {
+        ...(vaultName ? { vaultName } : {}),
+        ...(topFolders && topFolders.length > 0 ? { topFolders } : {}),
         path,
         revision,
         defaultWriteMode: this.store.settings.defaultWriteMode,
@@ -889,7 +894,16 @@ export class VersoToolExecutor {
 
   private async searchVault(query: string, limit: number): Promise<ToolCallResult> {
     const hits = await this.vault.searchVault(query, limit);
-    return { ok: true, data: { query, count: hits.length, hits } };
+    const vaultName = this.vault.getVaultName?.();
+    return {
+      ok: true,
+      data: {
+        ...(vaultName ? { vaultName } : {}),
+        query,
+        count: hits.length,
+        hits,
+      },
+    };
   }
 
   private async readFileContext(path: string): Promise<ToolCallResult> {

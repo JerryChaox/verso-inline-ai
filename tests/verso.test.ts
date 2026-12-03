@@ -16,6 +16,7 @@ import {
 import { computeRevision, computeTextEdits } from "../src/core/revision";
 import { VersoToolExecutor } from "../src/core/tools";
 import type { FileContextInfo, VaultBridge, VaultSearchHit } from "../src/core/vaultBridge";
+import { scoreVaultPathAndMetadata, tokenizeVaultQuery } from "../src/core/vaultSearch";
 import {
   findInlineDirectiveInLine,
   isExcludedSyntaxNodeName,
@@ -577,5 +578,28 @@ describe("Dynamic Remote MCP Cloud Tool Discovery & Dispatch", () => {
     expect(callRes.ok).toBe(true);
     expect((callRes.data as { hits: number }).hits).toBe(3);
     expect(seenMethods).toEqual(["tools/list", "tools/call"]);
+  });
+
+  it("matches folder paths, PDF filenames, hyphen/slash variants, and vault name in local search", () => {
+    const terms = tokenizeVaultQuery("dufelab Sender-Receiver");
+    expect(terms).toEqual(["dufelab", "sender", "receiver"]);
+
+    // Folder path match (e.g. dufelab/Ambuehl2018_Sender_Receiver.pdf)
+    const pdfScore = scoreVaultPathAndMetadata({
+      terms,
+      path: "dufelab/Ambuehl2018_Sender_Receiver.pdf",
+      basename: "Ambuehl2018_Sender_Receiver",
+      vaultName: "MyResearch",
+    });
+    expect(pdfScore).toBeGreaterThanOrEqual(17);
+
+    // Vault name match when user searches the vault's own name
+    const vaultScore = scoreVaultPathAndMetadata({
+      terms: tokenizeVaultQuery("dufelab"),
+      path: "Papers/Social Learning.md",
+      basename: "Social Learning",
+      vaultName: "dufelab",
+    });
+    expect(vaultScore).toBeGreaterThan(0);
   });
 });
