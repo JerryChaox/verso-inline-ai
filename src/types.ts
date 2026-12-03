@@ -191,6 +191,7 @@ export interface JsonSchemaProperty {
 export interface ToolDefinition {
   name: string;
   description: string;
+  statusLabel?: { en: string; zh: string };
   inputSchema: {
     type: "object";
     properties: Record<string, JsonSchemaProperty>;

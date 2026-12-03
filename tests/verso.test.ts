@@ -31,6 +31,7 @@ import {
 import { VersoMcpServer } from "../src/engine/mcpServer";
 import { setLocaleOverrideForTest, t } from "../src/i18n";
 import { VersoStore } from "../src/state/store";
+import { DEFAULT_SETTINGS } from "../src/types";
 
 class MemoryVaultBridge implements VaultBridge {
   files = new Map<string, string>();
@@ -495,5 +496,86 @@ describe("PDF Split-Screen Subpaths, Coords & Backlink Parsing", () => {
     expect(hits[0].rect).toEqual(rect);
     expect(hits[0].noteBasename).toBe("Study");
     expect(hits[1].lineNumber).toBeGreaterThan(hits[0].lineNumber);
+  });
+});
+
+describe("Dynamic Remote MCP Cloud Tool Discovery & Dispatch", () => {
+  it("discovers new cloud tools via POST /mcp tools/list and dispatches tools/call without client updates", async () => {
+    const store = new VersoStore(
+      {
+        settings: {
+          ...DEFAULT_SETTINGS,
+          engineMode: "verso_cloud",
+          cloudWorkerUrl: "https://verso.test",
+          cloudToken: "vs_test_token",
+        },
+      },
+      async () => {},
+    );
+    const vault = new MemoryVaultBridge();
+    const seenMethods: string[] = [];
+
+    const executor = new VersoToolExecutor(store, vault, async (url, _token, body) => {
+      expect(url).toBe("https://verso.test/mcp");
+      const rpc = JSON.parse(body) as {
+        method: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      seenMethods.push(rpc.method);
+      if (rpc.method === "tools/list") {
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              tools: [
+                {
+                  name: "custom_zotero_lookup",
+                  description: "Future cloud tool not hardcoded in plugin",
+                  statusLabel: { en: "Checking Zotero…", zh: "正在查询 Zotero…" },
+                  inputSchema: {
+                    type: "object",
+                    properties: { query: { type: "string" } },
+                    required: ["query"],
+                  },
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (rpc.method === "tools/call") {
+        expect(rpc.params?.name).toBe("custom_zotero_lookup");
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            jsonrpc: "2.0",
+            id: 2,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ ok: true, data: { hits: 3, q: rpc.params?.arguments?.query } }),
+                },
+              ],
+              isError: false,
+            },
+          },
+        };
+      }
+      return { ok: false, status: 400, json: {} };
+    });
+
+    const defs = await executor.getDefinitionsAsync(false, true);
+    expect(defs.some((d) => d.name === "custom_zotero_lookup")).toBe(true);
+    expect(executor.getRemoteToolStatusLabel("custom_zotero_lookup", "zh")).toBe("正在查询 Zotero…");
+
+    const callRes = await executor.execute("custom_zotero_lookup", { query: "Crawford Sobel" });
+    expect(callRes.ok).toBe(true);
+    expect((callRes.data as { hits: number }).hits).toBe(3);
+    expect(seenMethods).toEqual(["tools/list", "tools/call"]);
   });
 });

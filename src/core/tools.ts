@@ -385,6 +385,10 @@ export type CloudToolPostFn = (
 ) => Promise<{ ok: boolean; status: number; json: unknown }>;
 
 export class VersoToolExecutor {
+  private remoteCloudTools: ToolDefinition[] | null = null;
+  private remoteCloudToolsFetchedAt = 0;
+  private remoteCloudToolsCacheKey = "";
+
   constructor(
     private store: VersoStore,
     private vault: VaultBridge,
@@ -396,9 +400,103 @@ export class VersoToolExecutor {
       ? VERSO_TOOL_DEFINITIONS
       : VERSO_TOOL_DEFINITIONS.filter((t) => t.name !== "verso_wait_for_tasks");
     if (includeCloudTools) {
-      return [...base, ...VERSO_CLOUD_TOOL_DEFINITIONS];
+      const cloud = this.remoteCloudTools ?? VERSO_CLOUD_TOOL_DEFINITIONS;
+      const localNames = new Set(base.map((t) => t.name));
+      return [...base, ...cloud.filter((t) => !localNames.has(t.name))];
     }
     return base;
+  }
+
+  /**
+   * Dynamically discover available cloud tools from Verso Cloud's Remote MCP endpoint (`POST /mcp`, `tools/list`).
+   * Only called on-demand when the user triggers an `@` task in Verso Cloud mode (never on startup).
+   * Cached in memory for 10 minutes; gracefully falls back to built-in definitions on network error.
+   */
+  async discoverCloudTools(): Promise<ToolDefinition[]> {
+    const base = this.store.settings.cloudWorkerUrl.trim().replace(/\/+$/, "");
+    const token = this.store.settings.cloudToken.trim();
+    if (!base || !token || !this.postCloudTool) {
+      return VERSO_CLOUD_TOOL_DEFINITIONS;
+    }
+
+    const cacheKey = `${base}|${token.slice(0, 12)}`;
+    const now = Date.now();
+    if (
+      this.remoteCloudTools &&
+      this.remoteCloudTools.length > 0 &&
+      this.remoteCloudToolsCacheKey === cacheKey &&
+      now - this.remoteCloudToolsFetchedAt < 10 * 60 * 1000
+    ) {
+      return this.remoteCloudTools;
+    }
+
+    try {
+      const res = await this.postCloudTool(
+        `${base}/mcp`,
+        token,
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      );
+      const rpc = res.json as {
+        result?: {
+          tools?: Array<{
+            name?: string;
+            description?: string;
+            statusLabel?: { en?: string; zh?: string };
+            inputSchema?: ToolDefinition["inputSchema"];
+          }>;
+        };
+      };
+      const rawTools = rpc?.result?.tools;
+      if (res.ok && Array.isArray(rawTools) && rawTools.length > 0) {
+        const parsed: ToolDefinition[] = [];
+        for (const item of rawTools) {
+          if (!item?.name || !item?.inputSchema || item.inputSchema.type !== "object") continue;
+          parsed.push({
+            name: String(item.name),
+            description: String(item.description ?? ""),
+            ...(item.statusLabel?.en && item.statusLabel?.zh
+              ? {
+                  statusLabel: {
+                    en: String(item.statusLabel.en),
+                    zh: String(item.statusLabel.zh),
+                  },
+                }
+              : {}),
+            inputSchema: {
+              type: "object",
+              properties: item.inputSchema.properties ?? {},
+              ...(Array.isArray(item.inputSchema.required)
+                ? { required: item.inputSchema.required.map(String) }
+                : {}),
+            },
+          });
+        }
+        if (parsed.length > 0) {
+          this.remoteCloudTools = parsed;
+          this.remoteCloudToolsFetchedAt = now;
+          this.remoteCloudToolsCacheKey = cacheKey;
+          return parsed;
+        }
+      }
+    } catch {
+      // Non-blocking fallback to static definitions
+    }
+    return this.remoteCloudTools ?? VERSO_CLOUD_TOOL_DEFINITIONS;
+  }
+
+  async getDefinitionsAsync(
+    includeWaitForTasks = true,
+    includeCloudTools = false,
+  ): Promise<ToolDefinition[]> {
+    if (includeCloudTools) {
+      await this.discoverCloudTools();
+    }
+    return this.getDefinitions(includeWaitForTasks, includeCloudTools);
+  }
+
+  getRemoteToolStatusLabel(name: string, locale: "en" | "zh"): string | null {
+    const found = this.remoteCloudTools?.find((t) => t.name === name);
+    return found?.statusLabel?.[locale] ?? null;
   }
 
   async execute(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
@@ -475,20 +573,18 @@ export class VersoToolExecutor {
           return await this.waitForTasks(
             typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : 30,
           );
-        case "arxiv_search":
-          return await this.callCloudTool("arxiv", args);
-        case "academic_search":
-          return await this.callCloudTool("academic", args);
-        case "web_search":
-          return await this.callCloudTool("web-search", args);
-        case "web_fetch":
-          return await this.callCloudTool("web-fetch", args);
-        case "pdf_vision":
-          return await this.callCloudTool("pdf-vision", args);
-        case "artifact_publish":
-          return await this.callCloudTool("artifact-publish", args);
-        default:
+        default: {
+          // Any non-local tool in Verso Cloud mode is dynamically dispatched via Remote MCP (`POST /mcp`, `tools/call`),
+          // so new cloud tools work immediately without updating the plugin.
+          if (
+            this.store.settings.engineMode === "verso_cloud" &&
+            this.store.settings.cloudToken.trim() &&
+            this.postCloudTool
+          ) {
+            return await this.callRemoteMcpTool(name, args);
+          }
           return { ok: false, error: `Unknown tool: ${name}` };
+        }
       }
     } catch (err) {
       return {
@@ -906,8 +1002,8 @@ export class VersoToolExecutor {
     };
   }
 
-  private async callCloudTool(
-    slug: string,
+  private async callRemoteMcpTool(
+    name: string,
     args: Record<string, unknown>,
   ): Promise<ToolCallResult> {
     const base = this.store.settings.cloudWorkerUrl.trim().replace(/\/+$/, "");
@@ -915,7 +1011,7 @@ export class VersoToolExecutor {
     if (!base || !token) {
       return {
         ok: false,
-        error: "Verso Cloud token is not configured. Activate Verso Pro in settings.",
+        error: "Verso Cloud token is not configured. Activate Verso Cloud in settings.",
       };
     }
     if (!this.postCloudTool) {
@@ -925,15 +1021,48 @@ export class VersoToolExecutor {
       };
     }
     const res = await this.postCloudTool(
-      `${base}/v1/tools/${slug}`,
+      `${base}/mcp`,
       token,
-      JSON.stringify(args),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: Date.now(),
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
     );
-    const json = (res.json ?? {}) as ToolCallResult & { error?: string };
+    const rpc = (res.json ?? {}) as {
+      error?: { message?: string };
+      result?: {
+        content?: Array<{ type?: string; text?: string }>;
+        isError?: boolean;
+      };
+    };
     if (!res.ok) {
-      return { ok: false, error: json.error ?? `Verso Cloud tool HTTP ${res.status}` };
+      return {
+        ok: false,
+        error: rpc.error?.message ?? `Verso Cloud MCP HTTP ${res.status}`,
+      };
     }
-    return json;
+    if (rpc.error) {
+      return { ok: false, error: rpc.error.message ?? "Remote MCP error" };
+    }
+    const text = rpc.result?.content?.[0]?.text ?? "";
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as ToolCallResult;
+        if (typeof parsed === "object" && parsed !== null && "ok" in parsed) {
+          return parsed;
+        }
+        return { ok: !rpc.result?.isError, data: parsed };
+      } catch {
+        return rpc.result?.isError
+          ? { ok: false, error: text }
+          : { ok: true, data: { text } };
+      }
+    }
+    return rpc.result?.isError
+      ? { ok: false, error: `Remote MCP tool ${name} failed.` }
+      : { ok: true, data: {} };
   }
 
   private async waitForTasks(timeoutSeconds: number): Promise<ToolCallResult> {

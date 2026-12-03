@@ -1,6 +1,6 @@
 {
   "name": "verso-inline-ai",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Document-native @ inline editing with rendered diffs, split-screen PDF figure cropping & bidirectional jump, interactive HTML artifacts, and spatial Canvas orchestration.",
   "main": "main.js",
   "scripts": {

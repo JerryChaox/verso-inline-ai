@@ -66,7 +66,13 @@ interface CloudTraceCapture {
   rationale: string;
 }
 
-function summarizeToolAction(name: string, args: Record<string, unknown>): string {
+function summarizeToolAction(
+  name: string,
+  args: Record<string, unknown>,
+  executor?: VersoToolExecutor,
+): string {
+  const remoteLabel = executor?.getRemoteToolStatusLabel(name, getLocale());
+  if (remoteLabel) return remoteLabel;
   switch (name) {
     case "verso_read_note":
       return t("toolReadNote");
@@ -257,7 +263,7 @@ export class BuiltinAgentRunner {
       triggerThread,
       writeMode: effectiveSettings.defaultWriteMode,
     });
-    const tools = this.executor.getDefinitions(false, isCloud);
+    const tools = await this.executor.getDefinitionsAsync(false, isCloud);
     const maxSteps = Math.max(2, Math.min(effectiveSettings.maxAgentSteps || 20, 32));
 
     this.store.addActivity(
@@ -532,7 +538,7 @@ export class BuiltinAgentRunner {
 
       const responseParts: Array<Record<string, unknown>> = [];
       for (const call of calls) {
-        const label = summarizeToolAction(call.name, call.args);
+        const label = summarizeToolAction(call.name, call.args, this.executor);
         this.store.setWorkingProgressForPath(targetPath, label);
         this.store.addActivity(targetPath, label, "running");
         const result = await this.executor.execute(call.name, call.args);
@@ -666,7 +672,7 @@ export class BuiltinAgentRunner {
           parsedArgs = {};
         }
         const toolName = rc.function.name;
-        const label = summarizeToolAction(toolName, parsedArgs);
+        const label = summarizeToolAction(toolName, parsedArgs, this.executor);
         this.store.setWorkingProgressForPath(targetPath, label);
         this.store.addActivity(targetPath, label, "running");
         const result = await this.executor.execute(toolName, parsedArgs);
@@ -797,7 +803,7 @@ export class BuiltinAgentRunner {
 
       const toolResults: Array<Record<string, unknown>> = [];
       for (const call of calls) {
-        const label = summarizeToolAction(call.name, call.args);
+        const label = summarizeToolAction(call.name, call.args, this.executor);
         this.store.setWorkingProgressForPath(targetPath, label);
         this.store.addActivity(targetPath, label, "running");
         const result = await this.executor.execute(call.name, call.args);
