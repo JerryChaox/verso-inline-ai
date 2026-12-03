@@ -92,8 +92,12 @@ function summarizeToolAction(name: string, args: Record<string, unknown>): strin
       return t("toolUpdateCanvas");
     case "arxiv_search":
       return t("toolSearchArxiv");
+    case "academic_search":
+      return t("toolSearchAcademic");
     case "web_search":
       return t("toolSearchWeb");
+    case "web_fetch":
+      return t("toolFetchWeb");
     case "pdf_vision":
       return t("toolPdfVision");
     case "artifact_publish":
@@ -254,7 +258,7 @@ export class BuiltinAgentRunner {
       writeMode: effectiveSettings.defaultWriteMode,
     });
     const tools = this.executor.getDefinitions(false, isCloud);
-    const maxSteps = Math.max(2, Math.min(effectiveSettings.maxAgentSteps || 12, 24));
+    const maxSteps = Math.max(2, Math.min(effectiveSettings.maxAgentSteps || 20, 32));
 
     this.store.addActivity(
       targetPath,

@@ -294,12 +294,31 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "arxiv_search",
     description:
-      "Search arXiv papers via Verso Cloud and return verified titles, authors, dates, abstracts, and canonical arXiv/PDF URLs.",
+      "Search arXiv preprints (and peer-reviewed OpenAlex/Crossref supplements) via Verso Cloud and return verified titles, authors, dates, abstracts, and canonical URLs.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Keywords or paper title to search on arXiv." },
+        query: { type: "string", description: "Keywords or paper title to search." },
         maxResults: { type: "number", description: "Number of results (1-10, default 5)." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "academic_search",
+    description:
+      "Search peer-reviewed academic literature across ALL disciplines (Economics, Management, Finance, Social Sciences, Medicine, CS, Physics) via OpenAlex/Crossref and return verified titles, authors, journals, years, citation counts, DOIs, and abstracts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keywords, author, or paper title." },
+        maxResults: { type: "number", description: "Number of results (1-10, default 5)." },
+        fromYear: { type: "number", description: "Optional earliest publication year (e.g. 2018)." },
+        sort: {
+          type: "string",
+          enum: ["relevance", "cited_by_count"],
+          description: "Sort order (default 'relevance').",
+        },
       },
       required: ["query"],
     },
@@ -307,7 +326,7 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "web_search",
     description:
-      "Search the live web via Verso Cloud (Tavily or Gemini Google Search Grounding) and return a grounded summary with source URLs.",
+      "Search the live web via Verso Cloud (Tavily) and return a grounded summary with cited source URLs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -315,6 +334,19 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
         maxResults: { type: "number", description: "Maximum results (default 5)." },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "web_fetch",
+    description:
+      "Fetch and read clean Markdown content from a specific public web URL via Verso Cloud (Firecrawl). Use when the user pastes a link or you need details from a specific web page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Public http(s) URL to read." },
+        maxChars: { type: "number", description: "Max Markdown characters to return (default 6000, max 12000)." },
+      },
+      required: ["url"],
     },
   },
   {
@@ -445,8 +477,12 @@ export class VersoToolExecutor {
           );
         case "arxiv_search":
           return await this.callCloudTool("arxiv", args);
+        case "academic_search":
+          return await this.callCloudTool("academic", args);
         case "web_search":
           return await this.callCloudTool("web-search", args);
+        case "web_fetch":
+          return await this.callCloudTool("web-fetch", args);
         case "pdf_vision":
           return await this.callCloudTool("pdf-vision", args);
         case "artifact_publish":

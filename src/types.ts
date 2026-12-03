@@ -154,7 +154,7 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   apiKey: "",
   apiBaseUrl: "",
   model: "verso-cloud",
-  maxAgentSteps: 12,
+  maxAgentSteps: 20,
   mcpEnabled: true,
   mcpHost: "127.0.0.1",
   mcpPort: 27124,

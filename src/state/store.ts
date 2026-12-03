@@ -50,6 +50,10 @@ export class VersoStore {
       ...DEFAULT_SETTINGS,
       ...(initial?.settings ?? {}),
     };
+    // Upgrade untouched legacy default (12) to 20 so multi-step research workflows have room to finish cleanly
+    if (this.settings.maxAgentSteps === 12) {
+      this.settings.maxAgentSteps = DEFAULT_SETTINGS.maxAgentSteps;
+    }
     this.threads = Array.isArray(initial?.threads) ? initial.threads : [];
     this.suggestions = Array.isArray(initial?.suggestions) ? initial.suggestions : [];
     this.activities = Array.isArray(initial?.activities) ? initial.activities.slice(-200) : [];
