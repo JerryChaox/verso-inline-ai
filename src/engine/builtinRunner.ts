@@ -541,7 +541,9 @@ export class BuiltinAgentRunner {
         const label = summarizeToolAction(call.name, call.args, this.executor);
         this.store.setWorkingProgressForPath(targetPath, label);
         this.store.addActivity(targetPath, label, "running");
-        const result = await this.executor.execute(call.name, call.args);
+        const result = await this.executor.execute(call.name, call.args, {
+          allowCloudTools: isCloud,
+        });
         responseParts.push({
           functionResponse: {
             name: call.name,
@@ -675,7 +677,9 @@ export class BuiltinAgentRunner {
         const label = summarizeToolAction(toolName, parsedArgs, this.executor);
         this.store.setWorkingProgressForPath(targetPath, label);
         this.store.addActivity(targetPath, label, "running");
-        const result = await this.executor.execute(toolName, parsedArgs);
+        const result = await this.executor.execute(toolName, parsedArgs, {
+          allowCloudTools: isCloud,
+        });
 
         if (traceCapture) {
           if (!result.ok && result.error) {
@@ -806,7 +810,9 @@ export class BuiltinAgentRunner {
         const label = summarizeToolAction(call.name, call.args, this.executor);
         this.store.setWorkingProgressForPath(targetPath, label);
         this.store.addActivity(targetPath, label, "running");
-        const result = await this.executor.execute(call.name, call.args);
+        const result = await this.executor.execute(call.name, call.args, {
+          allowCloudTools: isCloud,
+        });
         toolResults.push({
           type: "tool_result",
           tool_use_id: call.id,

@@ -499,7 +499,11 @@ export class VersoToolExecutor {
     return found?.statusLabel?.[locale] ?? null;
   }
 
-  async execute(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  async execute(
+    name: string,
+    args: Record<string, unknown>,
+    opts?: { allowCloudTools?: boolean },
+  ): Promise<ToolCallResult> {
     try {
       switch (name) {
         case "verso_read_note":
@@ -576,11 +580,10 @@ export class VersoToolExecutor {
         default: {
           // Any non-local tool in Verso Cloud mode is dynamically dispatched via Remote MCP (`POST /mcp`, `tools/call`),
           // so new cloud tools work immediately without updating the plugin.
-          if (
-            this.store.settings.engineMode === "verso_cloud" &&
-            this.store.settings.cloudToken.trim() &&
-            this.postCloudTool
-          ) {
+          // Honor task-scoped `opts.allowCloudTools` so switching engine settings mid-flight never breaks an active run.
+          const allowCloud =
+            opts?.allowCloudTools ?? this.store.settings.engineMode === "verso_cloud";
+          if (allowCloud && this.store.settings.cloudToken.trim() && this.postCloudTool) {
             return await this.callRemoteMcpTool(name, args);
           }
           return { ok: false, error: `Unknown tool: ${name}` };

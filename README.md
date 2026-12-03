@@ -1,5 +1,7 @@
 # Verso Inline
 
+[![Join Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/Ug6sdzPBsk)
+
 **Document-native `@` inline editing inside Obsidian**, with zero sidebar chat boxes. Type `@` anywhere in a note, select cards on a Canvas, or clip text and figures from a PDF in split-screen, and review rendered inline diffs, interactive HTML/SVG artifacts, and multi-group spatial Canvas layouts right where you work.
 
 ## Key Features

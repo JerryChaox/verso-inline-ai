@@ -220,6 +220,12 @@ const MESSAGES = {
     toolPdfVision: "Reading figure…",
     toolPublishArtifact: "Publishing diagram…",
     toolWorking: "Working…",
+    // Community & Support
+    headingCommunity: "Community & Support",
+    communityName: "Discord & Issue Tracker",
+    communityDesc: "Get setup help, share workflows, or report bugs.",
+    btnJoinDiscord: "Join Discord",
+    btnGithubIssues: "GitHub Issues",
   },
   zh: {
     // Settings headings & tabs
@@ -404,6 +410,12 @@ const MESSAGES = {
     toolPdfVision: "正在解析图表…",
     toolPublishArtifact: "正在发布图表…",
     toolWorking: "正在处理…",
+    // Community & Support
+    headingCommunity: "社区与反馈",
+    communityName: "Discord 交流群与问题反馈",
+    communityDesc: "获取配置帮助、分享工作流，或反馈 Bug 与建议。",
+    btnJoinDiscord: "加入 Discord",
+    btnGithubIssues: "GitHub Issues",
   },
 } as const;
 

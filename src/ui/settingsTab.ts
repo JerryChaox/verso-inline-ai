@@ -127,6 +127,24 @@ export class VersoSettingTab extends PluginSettingTab {
             this.store.updateSettings({ styleNotePath: val.trim() || "_ai/style.md" });
           }),
       );
+
+    // 4. Community & Support (understated footer links, zero popups)
+    new Setting(containerEl).setName(t("headingCommunity")).setHeading();
+    new Setting(containerEl)
+      .setName(t("communityName"))
+      .setDesc(t("communityDesc"))
+      .addButton((btn) =>
+        btn
+          .setButtonText(t("btnJoinDiscord"))
+          .onClick(() => window.open("https://discord.gg/Ug6sdzPBsk", "_blank")),
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText(t("btnGithubIssues"))
+          .onClick(() =>
+            window.open("https://github.com/JerryChaox/verso-inline-ai/issues", "_blank"),
+          ),
+      );
   }
 
   private renderCloudTab(parent: HTMLElement): void {
