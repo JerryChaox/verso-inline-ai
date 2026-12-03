@@ -294,7 +294,7 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "arxiv_search",
     description:
-      "Search arXiv preprints (and peer-reviewed OpenAlex/Crossref supplements) via Verso Cloud and return verified titles, authors, dates, abstracts, and canonical URLs.",
+      "Search preprints and Verso Scholar Index peer-reviewed papers across all disciplines via Verso Cloud and return verified titles, authors, dates, abstracts, and canonical URLs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -307,7 +307,7 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "academic_search",
     description:
-      "Search peer-reviewed academic literature across ALL disciplines (Economics, Management, Finance, Social Sciences, Medicine, CS, Physics) via OpenAlex/Crossref and return verified titles, authors, journals, years, citation counts, DOIs, and abstracts.",
+      "Search Verso Scholar Index (250M+ peer-reviewed papers across Economics, Management, Finance, Social Sciences, Medicine, CS, Physics, and more) and return verified titles, authors, journals, years, citation counts, DOIs, and abstracts.",
     inputSchema: {
       type: "object",
       properties: {
@@ -326,7 +326,7 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "web_search",
     description:
-      "Search the live web via Verso Cloud (Tavily) and return a grounded summary with cited source URLs.",
+      "Search the live web via Verso Cloud Search and return a grounded summary with cited source URLs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -339,7 +339,7 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "web_fetch",
     description:
-      "Fetch and read clean Markdown content from a specific public web URL via Verso Cloud (Firecrawl). Use when the user pastes a link or you need details from a specific web page.",
+      "Fetch and read clean Markdown content from a specific public web URL via Verso Cloud Reader. Use when the user pastes a link or you need details from a specific web page.",
     inputSchema: {
       type: "object",
       properties: {
@@ -352,7 +352,7 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "pdf_vision",
     description:
-      "Analyze a base64 PNG/JPEG page or figure via Verso Cloud Gemini multimodal vision to extract equations, tables, and structure.",
+      "Analyze a base64 PNG/JPEG page or figure via Verso Cloud Vision to extract equations, tables, and structure.",
     inputSchema: {
       type: "object",
       properties: {
