@@ -9,7 +9,8 @@ import {
   normalizePath,
 } from "obsidian";
 import { PdfRect } from "../core/pdfSubpath";
-import { t } from "../i18n";
+import { describeExecutionRoute } from "../core/routingInfo";
+import { getLocale, t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { TaskTarget } from "../types";
 import { VersoPromptModal } from "./promptModal";
@@ -398,6 +399,7 @@ export class VersoContextTriggers {
       contextPreview,
       defaultWriteMode: this.store.settings.defaultWriteMode,
       engineMode: this.store.settings.engineMode,
+      routeInfo: describeExecutionRoute(this.store.settings, getLocale()),
       onSubmit: (instruction, writeMode) => {
         void this.handlers.onDispatchTask({ ...target, writeMode }, instruction);
       },

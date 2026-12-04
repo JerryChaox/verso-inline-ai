@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { MarkdownView, Menu, Notice, Platform, Plugin, normalizePath, requestUrl } from "obsidian";
 import { formatPdfRect } from "./core/pdfSubpath";
+import { describeExecutionRoute } from "./core/routingInfo";
 import { VersoToolExecutor } from "./core/tools";
 import { ObsidianVaultBridge } from "./core/vaultBridge";
 import { registerVersoArtifactProcessor } from "./editor/artifactProcessor";
@@ -536,6 +537,17 @@ export default class ObsidianVersoPlugin extends Plugin {
   private openQuickSwitcherMenu(ev: MouseEvent): void {
     const menu = new Menu();
     const s = this.store.settings;
+    const route = describeExecutionRoute(s, getLocale());
+
+    // Show tool bridge & model routing as separate labels right at the top of the menu
+    menu.addItem((item) => {
+      item.setTitle(`${t("routeBridgePrefix")}: ${route.bridgeLabel}`).setDisabled(true);
+    });
+    menu.addItem((item) => {
+      item.setTitle(`${t("routeModelPrefix")}: ${route.modelLabel}`).setDisabled(true);
+    });
+    menu.addSeparator();
+
     const isCloud = s.engineMode === "verso_cloud" && s.activeLocalAi === "none";
     const cloudMenuLabel =
       s.cachedRunsRemaining !== null
@@ -718,13 +730,17 @@ export default class ObsidianVersoPlugin extends Plugin {
 
   private updateStatusBar(): void {
     if (!this.statusBarEl) return;
+    const s = this.store.settings;
+    const route = describeExecutionRoute(s, getLocale());
+    this.statusBarEl.setAttribute(
+      "aria-label",
+      `${t("routeBridgePrefix")}: ${route.bridgeLabel} · ${t("routeModelPrefix")}: ${route.modelLabel}`,
+    );
     const workingCount = this.store.threads.filter((tItem) => tItem.status === "working").length;
     if (workingCount > 0) {
       this.statusBarEl.setText(t("statusWorking", { count: workingCount }));
       return;
     }
-
-    const s = this.store.settings;
     if (s.activeLocalAi === "ollama" || s.activeLocalAi === "lmstudio") {
       this.statusBarEl.setText(`✦ ${s.activeLocalAiLabel || s.activeLocalAi} (${s.model}) ▾`);
       return;

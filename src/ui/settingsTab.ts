@@ -1,4 +1,5 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
+import { describeExecutionRoute } from "../core/routingInfo";
 import { ConnectionTestResult } from "../engine/localDetector";
 import { VersoMcpServer } from "../engine/mcpServer";
 import { getLocale, t } from "../i18n";
@@ -335,6 +336,17 @@ export class VersoSettingTab extends PluginSettingTab {
       testBtn.disabled = this.testing;
       testBtn.addEventListener("click", () => {
         void this.triggerConnectionTest();
+      });
+
+      const route = describeExecutionRoute(this.store.settings, getLocale());
+      const routeMeta = parent.createDiv({ cls: "verso-local-route-meta" });
+      routeMeta.createSpan({
+        cls: "verso-route-chip",
+        text: `${t("routeBridgePrefix")}: ${route.bridgeLabel}`,
+      });
+      routeMeta.createSpan({
+        cls: `verso-route-chip ${route.isOnDeviceOnly ? "is-on-device" : "is-hosted"}`,
+        text: `${t("routeModelPrefix")}: ${route.modelLabel}`,
       });
     }
   }

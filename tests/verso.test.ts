@@ -14,6 +14,7 @@ import {
   pdfRectToPercentBox,
 } from "../src/core/pdfSubpath";
 import { computeRevision, computeTextEdits } from "../src/core/revision";
+import { describeExecutionRoute, formatBackendRequestError } from "../src/core/routingInfo";
 import { VersoToolExecutor } from "../src/core/tools";
 import type { FileContextInfo, VaultBridge, VaultSearchHit } from "../src/core/vaultBridge";
 import { scoreVaultPathAndMetadata, tokenizeVaultQuery } from "../src/core/vaultSearch";
@@ -601,5 +602,77 @@ describe("Dynamic Remote MCP Cloud Tool Discovery & Dispatch", () => {
       vaultName: "dufelab",
     });
     expect(vaultScore).toBeGreaterThan(0);
+  });
+});
+
+describe("Local-Mode Routing Transparency & Offline Localhost Guard", () => {
+  it("separates tool bridge from model provider for on-device LLMs vs hosted coding CLIs", () => {
+    const ollamaRoute = describeExecutionRoute(
+      {
+        ...DEFAULT_SETTINGS,
+        engineMode: "builtin",
+        activeLocalAi: "ollama",
+        activeLocalAiLabel: "Ollama",
+        model: "qwen2.5:14b",
+        apiBaseUrl: "http://127.0.0.1:11434/v1",
+      },
+      "en",
+    );
+    expect(ollamaRoute.isOnDeviceOnly).toBe(true);
+    expect(ollamaRoute.bridgeLabel).toContain("Local");
+    expect(ollamaRoute.modelLabel).toContain("Ollama");
+    expect(ollamaRoute.modelLabel).toContain("on-device");
+
+    const claudeCliRoute = describeExecutionRoute(
+      {
+        ...DEFAULT_SETTINGS,
+        engineMode: "external_mcp",
+        activeLocalAi: "claude",
+        activeLocalAiLabel: "Claude Code",
+        mcpPort: 27124,
+      },
+      "en",
+    );
+    expect(claudeCliRoute.isOnDeviceOnly).toBe(false);
+    expect(claudeCliRoute.bridgeLabel).toBe("Local MCP (127.0.0.1:27124)");
+    expect(claudeCliRoute.modelLabel).toContain("hosted by Anthropic");
+  });
+
+  it("names the offline localhost backend cleanly, confirms no cloud fallback, and leaves note untouched", async () => {
+    const dummySettings = {
+      ...DEFAULT_SETTINGS,
+      engineMode: "builtin" as const,
+      activeLocalAi: "ollama" as const,
+      activeLocalAiLabel: "Ollama",
+      model: "qwen2.5:14b",
+      apiBaseUrl: "http://127.0.0.1:11434/v1",
+      cloudToken: "vs_should_never_be_used",
+    };
+
+    const errMsg = formatBackendRequestError({
+      settings: dummySettings,
+      isCloud: false,
+      endpointUrl: "http://127.0.0.1:11434/v1/chat/completions",
+      errOrStatus: new Error("ECONNREFUSED"),
+      locale: "en",
+    });
+    expect(errMsg).toContain("Ollama");
+    expect(errMsg).toContain("http://127.0.0.1:11434");
+    expect(errMsg).toContain("Note left unchanged");
+    expect(errMsg).toContain("no cloud fallback");
+
+    // Verify tool executor never dispatches cloud tools when running in local mode even if a cloudToken is saved
+    const vault = new MemoryVaultBridge();
+    await vault.writeFile("Dummy.md", "Original private note content.");
+    const store = new VersoStore({ settings: dummySettings }, async () => {});
+    let cloudCalled = false;
+    const executor = new VersoToolExecutor(store, vault, async () => {
+      cloudCalled = true;
+      return { ok: true, status: 200, json: {} };
+    });
+    const res = await executor.execute("web_search", { query: "test" }, { allowCloudTools: false });
+    expect(res.ok).toBe(false);
+    expect(cloudCalled).toBe(false);
+    expect(await vault.readFile("Dummy.md")).toBe("Original private note content.");
   });
 });

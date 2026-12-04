@@ -226,6 +226,8 @@ const MESSAGES = {
     communityDesc: "Get setup help, share workflows, or report bugs.",
     btnJoinDiscord: "Join Discord",
     btnGithubIssues: "GitHub Issues",
+    routeBridgePrefix: "Bridge",
+    routeModelPrefix: "Model",
   },
   zh: {
     // Settings headings & tabs
@@ -416,6 +418,8 @@ const MESSAGES = {
     communityDesc: "获取配置帮助、分享工作流，或反馈 Bug 与建议。",
     btnJoinDiscord: "加入 Discord",
     btnGithubIssues: "GitHub Issues",
+    routeBridgePrefix: "工具桥接",
+    routeModelPrefix: "模型去向",
   },
 } as const;
 

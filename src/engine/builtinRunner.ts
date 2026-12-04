@@ -1,5 +1,6 @@
 import { Notice, Platform, requestUrl } from "obsidian";
 import { BUILTIN_SYSTEM_PROMPT, buildReviewPrompt } from "../core/prompt";
+import { formatBackendRequestError } from "../core/routingInfo";
 import { VersoToolExecutor } from "../core/tools";
 import { getLocale, t } from "../i18n";
 import { VersoStore } from "../state/store";
@@ -600,18 +601,31 @@ export class BuiltinAgentRunner {
         headers["X-Verso-Version"] = this.callbacks.pluginVersion ?? "0.3.3";
         headers["X-Verso-Locale"] = getLocale();
       }
-      const response = await requestUrl({
-        url,
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: settings.model,
-          messages,
-          tools: openaiTools,
-          tool_choice: "auto",
-        }),
-        throw: false,
-      });
+      let response: Awaited<ReturnType<typeof requestUrl>>;
+      try {
+        response = await requestUrl({
+          url,
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: settings.model,
+            messages,
+            tools: openaiTools,
+            tool_choice: "auto",
+          }),
+          throw: false,
+        });
+      } catch (reqErr) {
+        throw new Error(
+          formatBackendRequestError({
+            settings,
+            isCloud,
+            endpointUrl: url,
+            errOrStatus: reqErr,
+            locale: getLocale(),
+          }),
+        );
+      }
 
       if (isCloud) {
         const hdrs = response.headers ?? {};
@@ -639,8 +653,19 @@ export class BuiltinAgentRunner {
         throw new CloudQuotaExhaustedError(plan);
       }
 
-      if (response.status >= 400) {
-        throw new Error(`HTTP ${response.status}: ${response.text.slice(0, 300)}`);
+      if (response.status === 0 || response.status >= 400) {
+        throw new Error(
+          formatBackendRequestError({
+            settings,
+            isCloud,
+            endpointUrl: url,
+            errOrStatus:
+              response.status === 0
+                ? "connection refused"
+                : `HTTP ${response.status}: ${(response.text ?? "").slice(0, 200)}`,
+            locale: getLocale(),
+          }),
+        );
       }
 
       const json = response.json as {

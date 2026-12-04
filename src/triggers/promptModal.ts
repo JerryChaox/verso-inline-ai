@@ -1,4 +1,5 @@
 import { App, Modal } from "obsidian";
+import { ExecutionRouteSummary } from "../core/routingInfo";
 import { t } from "../i18n";
 import { EngineMode, TaskTarget, WriteMode } from "../types";
 
@@ -8,6 +9,7 @@ export interface PromptModalOptions {
   contextPreview?: string;
   defaultWriteMode: WriteMode;
   engineMode: EngineMode;
+  routeInfo?: ExecutionRouteSummary;
   onSubmit: (instruction: string, writeMode: WriteMode) => void;
 }
 
@@ -29,6 +31,18 @@ export class VersoPromptModal extends Modal {
 
     const topBar = contentEl.createDiv({ cls: "verso-modal-top" });
     topBar.createSpan({ cls: "verso-modal-badge", text: `✦ ${this.options.contextLabel}` });
+
+    if (this.options.routeInfo) {
+      const routeBar = contentEl.createDiv({ cls: "verso-modal-route" });
+      routeBar.createSpan({
+        cls: "verso-route-chip",
+        text: `${t("routeBridgePrefix")}: ${this.options.routeInfo.bridgeLabel}`,
+      });
+      routeBar.createSpan({
+        cls: `verso-route-chip ${this.options.routeInfo.isOnDeviceOnly ? "is-on-device" : "is-hosted"}`,
+        text: `${t("routeModelPrefix")}: ${this.options.routeInfo.modelLabel}`,
+      });
+    }
 
     if (this.options.contextPreview) {
       const preview = contentEl.createDiv({ cls: "verso-modal-preview" });
