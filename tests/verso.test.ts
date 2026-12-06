@@ -30,7 +30,9 @@ import {
   probeLmStudio,
   probeOllama,
 } from "../src/engine/localDetector";
-import { VersoMcpServer } from "../src/engine/mcpServer";
+import { execSync } from "child_process";
+import { buildReviewPrompt } from "../src/core/prompt";
+import { buildCliSpawnCommand, VersoMcpServer } from "../src/engine/mcpServer";
 import { setLocaleOverrideForTest, t } from "../src/i18n";
 import { VersoStore } from "../src/state/store";
 import { DEFAULT_SETTINGS } from "../src/types";
@@ -674,5 +676,57 @@ describe("Local-Mode Routing Transparency & Offline Localhost Guard", () => {
     expect(res.ok).toBe(false);
     expect(cloudCalled).toBe(false);
     expect(await vault.readFile("Dummy.md")).toBe("Original private note content.");
+  });
+
+  it("safely passes prompts with triple backticks (```verso-map), $(), quotes, and CJK through /bin/sh", () => {
+    const reviewPrompt = buildReviewPrompt({
+      targetPath: "Untitled.md",
+      writeMode: "suggestion",
+      triggerThread: {
+        id: "cmt_test_1",
+        target: {
+          kind: "markdown",
+          path: "Untitled.md",
+          anchorText: "@https://arxiv.org/abs/2611.33102 `inline` $(whoami) \"quoted\"",
+          lineNumber: 0,
+        },
+        status: "working",
+        messages: [
+          {
+            id: "msg_1",
+            author: "human",
+            text: "https://arxiv.org/abs/2611.33102 `inline` $(whoami) \"quoted\" 哦，我想知道这篇论文在讲什么",
+            createdAt: 1,
+          },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    });
+    // Confirm the prompt actually contains the odd-numbered triple backticks that previously broke /bin/sh
+    expect(reviewPrompt).toContain("```verso-map");
+
+    // 1. Standard double-quoted "{{prompt}}" template uses $VERSO_PROMPT cleanly
+    const standardCmd = buildCliSpawnCommand(
+      'node -e "process.stdout.write(process.argv[1])" "{{prompt}}"',
+      { slug: "abcd1234", model: "claude", prompt: reviewPrompt, platform: "darwin" },
+    );
+    expect(standardCmd).toContain('"$VERSO_PROMPT"');
+    const out1 = execSync(standardCmd, {
+      env: { ...process.env, VERSO_PROMPT: reviewPrompt },
+      encoding: "utf8",
+    });
+    expect(out1).toBe(reviewPrompt);
+
+    // 2. Embedded prefix/suffix inside double quotes escapes backticks, $, ", and \
+    const embeddedCmd = buildCliSpawnCommand(
+      'node -e "process.stdout.write(process.argv[1])" "PRE:{{prompt}}:POST"',
+      { slug: "abcd1234", model: "claude", prompt: reviewPrompt, platform: "darwin" },
+    );
+    const out2 = execSync(embeddedCmd, {
+      env: { ...process.env, VERSO_PROMPT: reviewPrompt },
+      encoding: "utf8",
+    });
+    expect(out2).toBe(`PRE:${reviewPrompt}:POST`);
   });
 });

@@ -181,11 +181,11 @@ export class VersoMcpServer {
       const cliLabel = settings.activeLocalAiLabel || "CLI";
       this.store.addActivity(targetPath, `Spawning ${cliLabel}…`, "running", thread.id);
       const slug = computeRevision(targetPath).slice(0, 8);
-      const escapedPrompt = prompt.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$");
-      const cmd = template
-        .replace(/\{\{slug\}\}/g, slug)
-        .replace(/\{\{model\}\}/g, settings.model || "gemini-2.5-pro")
-        .replace(/\{\{prompt\}\}/g, escapedPrompt);
+      const cmd = buildCliSpawnCommand(template, {
+        slug,
+        model: settings.model || "gemini-2.5-pro",
+        prompt,
+      });
 
       const child = spawn(cmd, {
         shell: true,
@@ -436,4 +436,45 @@ export class VersoMcpServer {
     });
     res.end(body);
   }
+}
+
+export interface CliSpawnCommandInput {
+  slug: string;
+  model: string;
+  prompt: string;
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * Safely interpolate a user-configured CLI command template.
+ * On POSIX shells, standalone "{{prompt}}" / '{{prompt}}' placeholders expand
+ * from the VERSO_PROMPT env var ("$VERSO_PROMPT") so backticks (e.g. ```verso-map),
+ * $() command substitutions, quotes, backslashes, and newlines are never parsed
+ * by /bin/sh. Any embedded {{prompt}} fallback also escapes backticks along with
+ * \, ", and $.
+ */
+export function buildCliSpawnCommand(
+  template: string,
+  input: CliSpawnCommandInput,
+): string {
+  const platform = input.platform ?? process.platform;
+  const escapedForDoubleQuotes = input.prompt
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/`/g, "\\`");
+
+  let cmd = template
+    .replace(/\{\{slug\}\}/g, input.slug)
+    .replace(/\{\{model\}\}/g, input.model);
+
+  if (platform !== "win32") {
+    cmd = cmd
+      .replace(/"\{\{prompt\}\}"/g, '"$VERSO_PROMPT"')
+      .replace(/'\{\{prompt\}\}'/g, '"$VERSO_PROMPT"')
+      .replace(/\{\{prompt\}\}/g, escapedForDoubleQuotes);
+  } else {
+    cmd = cmd.replace(/\{\{prompt\}\}/g, escapedForDoubleQuotes.replace(/\r?\n/g, " "));
+  }
+  return cmd;
 }
