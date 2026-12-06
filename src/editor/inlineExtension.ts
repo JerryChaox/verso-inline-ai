@@ -12,7 +12,11 @@ import { App, Component, MarkdownRenderer, editorInfoField } from "obsidian";
 import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread, PendingSuggestion } from "../types";
-import { findInlineDirectiveInLine, isExcludedSyntaxNodeName } from "./inlineDetection";
+import {
+  findInlineDirectiveInLine,
+  isExcludedSyntaxNodeName,
+  selectThreadDecorations,
+} from "./inlineDetection";
 
 export const versoRefreshEffect = StateEffect.define<void>();
 export const versoDismissDraftEffect = StateEffect.define<number>();
@@ -56,6 +60,57 @@ class WorkingBadgeWidget extends WidgetType {
       text: `✦ ${this.label}`,
       attr: { "data-comment-id": this.commentId },
     });
+  }
+}
+
+class ErrorBadgeWidget extends WidgetType {
+  constructor(
+    private thread: CommentThread,
+    private callbacks: InlineExtensionCallbacks,
+  ) {
+    super();
+  }
+
+  eq(other: ErrorBadgeWidget): boolean {
+    return other.thread.id === this.thread.id && other.thread.lastError === this.thread.lastError;
+  }
+
+  toDOM(): HTMLElement {
+    const pill = createSpan({
+      cls: "verso-error-pill",
+      attr: { "data-comment-id": this.thread.id, title: this.thread.lastError ?? "" },
+    });
+    pill.createSpan({ cls: "verso-error-text", text: `⚠ ${this.thread.lastError ?? ""}` });
+
+    const retry = pill.createEl("button", { cls: "verso-error-action", text: t("inlineErrorRetry") });
+    retry.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const { path, anchorText, lineNumber } = this.thread.target;
+      const instruction = this.thread.messages.find((m) => m.author === "human")?.text ?? "";
+      if (!anchorText || !instruction) return;
+      this.callbacks.onSubmitDirective({
+        notePath: path,
+        anchorText,
+        instruction,
+        lineNumber: lineNumber ?? 0,
+      });
+    });
+
+    const dismiss = pill.createEl("button", {
+      cls: "verso-error-action",
+      text: t("inlineErrorDismiss"),
+    });
+    dismiss.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.callbacks.onResolveThread(this.thread.id);
+    });
+    return pill;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
   }
 }
 
@@ -387,35 +442,37 @@ export function createVersoInlineExtension(
       }
     }
 
-    // 2. Active working / awaiting_human threads (skip any already owned by a suggestion)
-    for (const thread of activeThreads) {
-      const anchor = thread.target.anchorText;
-      if (!anchor) continue;
-      const idx = fullText.indexOf(anchor);
-      if (idx === -1) continue;
-      const end = idx + anchor.length;
-      const overlapsClaimed = claimedRanges.some((r) => idx < r.to && end > r.from);
-      if (overlapsClaimed) continue;
-
-      claimedRanges.push({ from: idx, to: end });
-
-      if (thread.status === "working") {
-        items.push(Decoration.mark({ class: "verso-inline-working" }).range(idx, end));
+    // 2. Thread decorations (skip any anchor already owned by a suggestion)
+    for (const { thread, kind, from, to } of selectThreadDecorations(
+      activeThreads,
+      fullText,
+      claimedRanges,
+    )) {
+      claimedRanges.push({ from, to });
+      if (kind === "working") {
+        items.push(Decoration.mark({ class: "verso-inline-working" }).range(from, to));
         items.push(
           Decoration.widget({
-            widget: new WorkingBadgeWidget(thread.id, thread.progressLabel || "Working…"),
+            widget: new WorkingBadgeWidget(thread.id, thread.progressLabel || t("toolWorking")),
             side: 1,
-          }).range(end),
+          }).range(to),
         );
-      } else if (thread.status === "awaiting_human") {
-        const line = state.doc.lineAt(end);
-        items.push(Decoration.mark({ class: "verso-inline-awaiting" }).range(idx, end));
+      } else if (kind === "awaiting") {
+        const line = state.doc.lineAt(to);
+        items.push(Decoration.mark({ class: "verso-inline-awaiting" }).range(from, to));
         items.push(
           Decoration.widget({
             widget: new ClarificationWidget(thread, callbacks),
             block: true,
             side: 1,
           }).range(line.to),
+        );
+      } else {
+        items.push(
+          Decoration.widget({
+            widget: new ErrorBadgeWidget(thread, callbacks),
+            side: 1,
+          }).range(to),
         );
       }
     }

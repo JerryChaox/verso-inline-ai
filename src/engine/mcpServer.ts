@@ -24,6 +24,7 @@ export class VersoMcpServer {
   private server: http.Server | null = null;
   private running = false;
   private sseClients = new Map<string, http.ServerResponse>();
+  private lastClientRequestAt = 0;
 
   constructor(
     private store: VersoStore,
@@ -111,12 +112,19 @@ export class VersoMcpServer {
     this.store.enqueueExternalWakeup(targetPath, thread.id);
 
     if (settings.wakeupMode === "wait_for_tasks") {
+      this.store.setThreadProgress(
+        thread.id,
+        t(hadHotWaiter ? "progressMcpPickedUp" : "progressWaitingMcp"),
+      );
       this.store.addActivity(
         targetPath,
         `Queued for external MCP agent on :${settings.mcpPort} (verso_wait_for_tasks)`,
         "queued",
         thread.id,
       );
+      if (!hadHotWaiter && !this.hasRecentClient()) {
+        this.hooks.onNotice?.(t("noticeNoMcpClient", { port: settings.mcpPort }));
+      }
       return;
     }
 
@@ -150,7 +158,7 @@ export class VersoMcpServer {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.store.addActivity(targetPath, `Webhook failed: ${msg}`, "error", thread.id);
-        this.store.setThreadStatus(thread.id, "open");
+        this.store.markThreadFailed(thread.id, `Webhook: ${msg}`);
         this.hooks.onNotice?.(`Webhook: ${msg}`);
       }
       return;
@@ -173,7 +181,7 @@ export class VersoMcpServer {
       if (!template) {
         const msg = "CLI command template is empty in settings.";
         this.store.addActivity(targetPath, msg, "error", thread.id);
-        this.store.setThreadStatus(thread.id, "open");
+        this.store.markThreadFailed(thread.id, msg);
         this.hooks.onNotice?.(msg);
         return;
       }
@@ -185,15 +193,20 @@ export class VersoMcpServer {
         slug,
         model: settings.model || "gemini-2.5-pro",
         prompt,
+        mcpConfig: this.buildMcpConfigJson(),
       });
+      const promptViaArgs = template.includes("{{prompt}}");
 
       const child = spawn(cmd, {
         shell: true,
+        // An open-but-silent stdin makes `claude -p` wait 3s and warn; close it when the prompt is an arg.
+        stdio: [promptViaArgs ? "ignore" : "pipe", "pipe", "pipe"],
         env: {
           ...process.env,
           PATH: buildEnrichedPath(process.env.PATH),
           VERSO_MCP_URL: this.getEndpointUrl(),
           VERSO_MCP_TOKEN: settings.mcpAuthToken,
+          VERSO_MCP_CONFIG: this.buildMcpConfigJson(),
           VERSO_CLOUD_URL: settings.cloudWorkerUrl,
           VERSO_CLOUD_TOKEN: settings.cloudToken,
           VERSO_TARGET_PATH: targetPath,
@@ -203,64 +216,77 @@ export class VersoMcpServer {
         },
       });
 
-      if (!template.includes("{{prompt}}")) {
-        child.stdin?.write(prompt);
-        child.stdin?.end();
+      if (!promptViaArgs) {
+        child.stdin?.end(prompt);
       }
 
-      let stderrBuf = "";
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderrBuf += chunk.toString("utf8");
-      });
+      const stdout = new BoundedOutput();
+      const stderr = new BoundedOutput();
+      child.stdout?.on("data", (chunk: Buffer) => stdout.append(chunk.toString("utf8")));
+      child.stderr?.on("data", (chunk: Buffer) => stderr.append(chunk.toString("utf8")));
 
+      const fail = (logLine: string, detail: string) => {
+        this.store.addActivity(targetPath, logLine, "error", thread.id);
+        this.store.markThreadFailed(thread.id, detail);
+        this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
+      };
+
+      let settled = false;
       child.on("close", (code) => {
-        if (code === 0) {
-          const stillWorking = this.store.getThread(thread.id)?.status === "working";
-          if (stillWorking && stderrBuf.trim()) {
-            const detail = stderrBuf.trim().slice(0, 180);
-            this.store.addActivity(
-              targetPath,
-              `External CLI finished without editing: ${detail}`,
-              "error",
-              thread.id,
+        if (settled) return;
+        settled = true;
+        // The CLI owned this task; never leave it queued for wait_for_tasks clients.
+        this.store.removeExternalWakeups(thread.id);
+        const current = this.store.getThread(thread.id);
+        const stillWorking = current?.status === "working";
+
+        if (code !== 0) {
+          const full = summarizeCliOutput({ stdout: stdout.toString(), stderr: stderr.toString() });
+          const detail = truncate(full, 300) || `exit code ${code}`;
+          fail(`External CLI exited with code ${code}: ${full || "(no output)"}`, detail);
+          return;
+        }
+
+        if (stillWorking) {
+          const leftSuggestion = this.store.suggestions.some((sg) => sg.commentId === thread.id);
+          const full = summarizeCliOutput({ stdout: stdout.toString(), stderr: stderr.toString() });
+          if (!leftSuggestion && full) {
+            fail(
+              `External CLI finished without replying: ${full}`,
+              t("cliFinishedWithoutReply", { output: truncate(full, 300) }),
             );
-            this.store.setThreadStatus(thread.id, "open");
-            this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
             return;
           }
-          this.store.addActivity(
-            targetPath,
-            "External CLI agent finished cleanly.",
-            "done",
-            thread.id,
-          );
-          if (stillWorking) {
-            this.store.setThreadStatus(thread.id, "resolved");
-          }
-        } else {
-          const detail = stderrBuf.trim().slice(0, 140) || `exit code ${code}`;
-          this.store.addActivity(
-            targetPath,
-            `External CLI exited with code ${code}: ${detail}`,
-            "error",
-            thread.id,
-          );
-          this.store.setThreadStatus(thread.id, "open");
-          this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
+          this.store.setThreadStatus(thread.id, "resolved");
         }
+        this.store.addActivity(targetPath, "External CLI agent finished cleanly.", "done", thread.id);
       });
 
       child.on("error", (err) => {
-        this.store.addActivity(
-          targetPath,
-          `Failed to spawn CLI: ${err.message}`,
-          "error",
-          thread.id,
-        );
-        this.store.setThreadStatus(thread.id, "open");
-        this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: err.message }));
+        if (settled) return;
+        settled = true;
+        this.store.removeExternalWakeups(thread.id);
+        fail(`Failed to spawn CLI: ${err.message}`, err.message);
       });
     }
+  }
+
+  /** Claude Code `--mcp-config` payload pointing at this server (with auth when configured). */
+  buildMcpConfigJson(): string {
+    const token = this.store.settings.mcpAuthToken.trim();
+    return JSON.stringify({
+      mcpServers: {
+        "obsidian-verso": {
+          type: "http",
+          url: this.getEndpointUrl(),
+          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        },
+      },
+    });
+  }
+
+  private hasRecentClient(): boolean {
+    return Date.now() - this.lastClientRequestAt < RECENT_CLIENT_WINDOW_MS;
   }
 
   private isAuthorized(req: http.IncomingMessage): boolean {
@@ -318,6 +344,7 @@ export class VersoMcpServer {
     }
 
     if (req.method === "POST" && (url.pathname === "/mcp" || url.pathname === "/messages")) {
+      this.lastClientRequestAt = Date.now();
       const rawBody = await this.readBody(req);
       let rpc: JsonRpcRequest;
       try {
@@ -399,6 +426,12 @@ export class VersoMcpServer {
       const name = String(rpc.params?.name ?? "");
       const args = (rpc.params?.arguments as Record<string, unknown>) ?? {};
       const result = await this.executor.execute(name, args);
+      if (name === "verso_wait_for_tasks" && result.ok) {
+        const tasks = (result.data as { tasks?: Array<{ commentId: string }> }).tasks ?? [];
+        for (const task of tasks) {
+          this.store.setThreadProgress(task.commentId, t("progressMcpPickedUp"));
+        }
+      }
       return {
         jsonrpc: "2.0",
         id,
@@ -442,6 +475,8 @@ export interface CliSpawnCommandInput {
   slug: string;
   model: string;
   prompt: string;
+  /** Inline JSON for `{{mcpConfig}}` on Windows; POSIX shells expand $VERSO_MCP_CONFIG instead. */
+  mcpConfig?: string;
   platform?: NodeJS.Platform;
 }
 
@@ -470,11 +505,65 @@ export function buildCliSpawnCommand(
 
   if (platform !== "win32") {
     cmd = cmd
+      .replace(/"\{\{mcpConfig\}\}"/g, '"$VERSO_MCP_CONFIG"')
       .replace(/"\{\{prompt\}\}"/g, '"$VERSO_PROMPT"')
       .replace(/'\{\{prompt\}\}'/g, '"$VERSO_PROMPT"')
       .replace(/\{\{prompt\}\}/g, escapedForDoubleQuotes);
   } else {
-    cmd = cmd.replace(/\{\{prompt\}\}/g, escapedForDoubleQuotes.replace(/\r?\n/g, " "));
+    cmd = cmd
+      .replace(/\{\{mcpConfig\}\}/g, (input.mcpConfig ?? "").replace(/"/g, '\\"'))
+      .replace(/\{\{prompt\}\}/g, escapedForDoubleQuotes.replace(/\r?\n/g, " "));
   }
   return cmd;
+}
+
+const RECENT_CLIENT_WINDOW_MS = 2 * 60_000;
+
+/** Keeps the head and tail of a stream so a chatty CLI cannot grow memory without bound. */
+export class BoundedOutput {
+  private head = "";
+  private tail = "";
+  private dropped = false;
+
+  constructor(private limit = 16_384) {}
+
+  append(chunk: string): void {
+    const half = this.limit / 2;
+    if (this.head.length < half) {
+      const take = chunk.slice(0, half - this.head.length);
+      this.head += take;
+      chunk = chunk.slice(take.length);
+    }
+    if (!chunk) return;
+    this.tail += chunk;
+    if (this.tail.length > half) {
+      this.tail = this.tail.slice(-half);
+      this.dropped = true;
+    }
+  }
+
+  toString(): string {
+    return this.dropped ? `${this.head}\n…\n${this.tail}` : this.head + this.tail;
+  }
+}
+
+const CLI_NOISE_LINES = [/^warning\b/i, /^\(node:\d+\) \w*warning/i, /^\(use `node --trace-/i];
+
+/**
+ * Meaningful CLI output for the user, minus warning noise. stdout comes first: agent CLIs
+ * such as `claude -p` print their final error (auth, model, quota) there, not on stderr.
+ */
+export function summarizeCliOutput(
+  output: { stdout: string; stderr: string },
+  maxLength = 2000,
+): string {
+  const lines = `${output.stdout}\n${output.stderr}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !CLI_NOISE_LINES.some((re) => re.test(line)));
+  return truncate(lines.join("\n"), maxLength);
+}
+
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }

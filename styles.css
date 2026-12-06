@@ -38,6 +38,38 @@
   background: rgba(192, 132, 252, 0.14);
 }
 
+.verso-error-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(520px, 90%);
+  margin-left: 8px;
+  padding: 2px 4px 2px 8px;
+  font-size: 11px;
+  font-family: var(--font-interface);
+  color: var(--text-error);
+  background: rgba(var(--color-red-rgb), 0.08);
+  border: 1px solid rgba(var(--color-red-rgb), 0.3);
+  border-radius: 999px;
+  user-select: none;
+  vertical-align: middle;
+}
+
+.verso-error-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.verso-error-pill .verso-error-action {
+  height: auto;
+  padding: 0 8px;
+  font-size: 11px;
+  box-shadow: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
 .verso-working-pill {
   display: inline-flex;
   align-items: center;

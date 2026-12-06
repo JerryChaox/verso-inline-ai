@@ -246,7 +246,7 @@ export class BuiltinAgentRunner {
     if (!effectiveSettings.apiKey.trim() && !isLocalLlm) {
       const msg = isCloud ? t("noticeNeedCloudToken") : t("noticeNeedApiKey");
       this.store.addActivity(targetPath, msg, "error", triggerThread.id);
-      this.store.setThreadStatus(triggerThread.id, "open");
+      this.store.markThreadFailed(triggerThread.id, msg);
       new Notice(msg);
       return;
     }
@@ -376,7 +376,7 @@ export class BuiltinAgentRunner {
       new Notice(`Verso: ${message.slice(0, 120)}`);
       for (const th of this.store.getThreadsForPath(targetPath, false)) {
         if (th.status === "working") {
-          this.store.setThreadStatus(th.id, "open");
+          this.store.markThreadFailed(th.id, message.slice(0, 300));
         }
       }
     }

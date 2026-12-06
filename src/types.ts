@@ -71,6 +71,8 @@ export interface CommentThread {
   status: ThreadStatus;
   /** Short live progress label shown right inside the inline working pill (e.g. "Searching arXiv…"). */
   progressLabel?: string;
+  /** Why the last run failed; shown inline on "open" threads until retried or dismissed. */
+  lastError?: string;
   messages: ThreadMessage[];
   createdAt: number;
   updatedAt: number;

@@ -154,6 +154,12 @@ const MESSAGES = {
     noticeNeedApiKey: "Set an API key in settings or switch to a local AI first.",
     noticeCliError: "Local CLI ({name}) failed: {error}",
     noticeCliHotHandover: "Handed task to already-connected MCP session.",
+    noticeNoMcpClient: "Queued for your MCP agent, but no client has connected to :{port} yet. Ask it to call verso_wait_for_tasks.",
+    cliFinishedWithoutReply: "Agent finished without replying: {output}",
+    progressWaitingMcp: "Waiting for MCP agent…",
+    progressMcpPickedUp: "MCP agent picked it up…",
+    inlineErrorRetry: "Retry",
+    inlineErrorDismiss: "Dismiss",
 
     // Inline editor & diff
     inlineDraftHint: "↵ send to agent · esc cancel",
@@ -352,6 +358,12 @@ const MESSAGES = {
     noticeNeedApiKey: "请先在设置中填写 API Key，或切换使用本机 AI。",
     noticeCliError: "本机 CLI（{name}）执行失败：{error}",
     noticeCliHotHandover: "已直接交给当前已连接的 MCP 会话处理。",
+    noticeNoMcpClient: "已排队等待 MCP 客户端，但 :{port} 上还没有客户端连接。请让你的 Agent 调用 verso_wait_for_tasks。",
+    cliFinishedWithoutReply: "Agent 已结束但没有回复：{output}",
+    progressWaitingMcp: "等待 MCP 客户端…",
+    progressMcpPickedUp: "MCP 客户端已接手…",
+    inlineErrorRetry: "重试",
+    inlineErrorDismiss: "关闭",
 
     // Inline editor & diff
     inlineDraftHint: "↵ 发送给 AI · esc 取消",

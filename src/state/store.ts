@@ -8,6 +8,7 @@ import {
   TaskTarget,
   VersoSettings,
 } from "../types";
+import { buildCliCommandTemplate } from "../engine/localDetector";
 
 export interface QueuedWakeupEvent {
   eventId: string;
@@ -27,6 +28,16 @@ export function createId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
   const ts = Date.now().toString(36);
   return `${prefix}_${ts}_${rand}`;
+}
+
+const LEGACY_CLAUDE_TEMPLATE =
+  /^(\S+|"[^"]+") -p "\{\{prompt\}\}" --allowedTools "mcp__obsidian-verso__\*"$/;
+
+/** Templates saved before 0.4.2 relied on a user-scope `claude mcp add`; pin the MCP config per run instead. */
+export function upgradeLegacyClaudeTemplate(template: string): string {
+  const m = template.trim().match(LEGACY_CLAUDE_TEMPLATE);
+  if (!m || !/claude"?$/.test(m[1])) return template;
+  return buildCliCommandTemplate("claude", m[1].replace(/^"|"$/g, ""));
 }
 
 export class VersoStore {
@@ -54,6 +65,7 @@ export class VersoStore {
     if (this.settings.maxAgentSteps === 12) {
       this.settings.maxAgentSteps = DEFAULT_SETTINGS.maxAgentSteps;
     }
+    this.settings.cliCommandTemplate = upgradeLegacyClaudeTemplate(this.settings.cliCommandTemplate);
     this.threads = Array.isArray(initial?.threads) ? initial.threads : [];
     this.suggestions = Array.isArray(initial?.suggestions) ? initial.suggestions : [];
     this.activities = Array.isArray(initial?.activities) ? initial.activities.slice(-200) : [];
@@ -160,6 +172,7 @@ export class VersoStore {
       createdAt: now,
     });
     thread.status = "working";
+    thread.lastError = undefined;
     thread.updatedAt = now;
     this.emit();
     return thread;
@@ -176,6 +189,7 @@ export class VersoStore {
       createdAt: now,
     });
     thread.status = resolve ? "resolved" : "awaiting_human";
+    thread.progressLabel = undefined;
     thread.updatedAt = now;
     this.emit();
     return thread;
@@ -186,8 +200,48 @@ export class VersoStore {
     if (!thread) return;
     thread.status = status;
     if (status !== "working") thread.progressLabel = undefined;
+    if (status !== "open") thread.lastError = undefined;
     thread.updatedAt = Date.now();
     this.emit();
+  }
+
+  markThreadFailed(commentId: string, error: string): void {
+    const thread = this.getThread(commentId);
+    if (!thread) return;
+    thread.status = "open";
+    thread.progressLabel = undefined;
+    thread.lastError = error;
+    thread.updatedAt = Date.now();
+    this.removeExternalWakeups(commentId);
+    this.emit();
+  }
+
+  setThreadProgress(commentId: string, progressLabel: string): void {
+    const thread = this.getThread(commentId);
+    if (!thread || thread.status !== "working") return;
+    thread.progressLabel = progressLabel;
+    thread.updatedAt = Date.now();
+    this.emit();
+  }
+
+  /** A re-submitted `@` directive replaces earlier failed/abandoned runs of the same line. */
+  supersedeOpenThreads(path: string, anchorText: string): number {
+    let count = 0;
+    for (const thread of this.threads) {
+      if (
+        thread.status === "open" &&
+        thread.target.path === path &&
+        thread.target.anchorText === anchorText
+      ) {
+        thread.status = "resolved";
+        thread.lastError = undefined;
+        thread.updatedAt = Date.now();
+        this.removeExternalWakeups(thread.id);
+        count++;
+      }
+    }
+    if (count > 0) this.emit();
+    return count;
   }
 
   setWorkingProgressForPath(path: string, progressLabel: string): void {
@@ -289,6 +343,10 @@ export class VersoStore {
       this.externalQueue.push(ev);
     }
     return ev;
+  }
+
+  removeExternalWakeups(commentId: string): void {
+    this.externalQueue = this.externalQueue.filter((ev) => ev.triggerCommentId !== commentId);
   }
 
   hasActiveExternalWaiter(): boolean {

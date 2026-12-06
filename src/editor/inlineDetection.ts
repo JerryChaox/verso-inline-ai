@@ -1,3 +1,4 @@
+import { CommentThread } from "../types";
 export interface InlineDirectiveMatch {
   from: number;
   to: number;
@@ -49,4 +50,49 @@ export function findInlineDirectiveInLine(
   }
 
   return null;
+}
+
+export type ThreadDecorationKind = "working" | "awaiting" | "error";
+
+const KIND_PRIORITY: Record<ThreadDecorationKind, number> = { working: 0, awaiting: 1, error: 2 };
+
+function threadDecorationKind(thread: CommentThread): ThreadDecorationKind | null {
+  if (thread.status === "working") return "working";
+  if (thread.status === "awaiting_human") return "awaiting";
+  if (thread.status === "open" && thread.lastError) return "error";
+  return null;
+}
+
+/**
+ * Picks which threads get an inline decoration. Only threads that actually render claim
+ * their anchor, live runs win over stale failures, and newer threads win ties, so a retry
+ * on a line that failed before still shows its working pill.
+ */
+export function selectThreadDecorations(
+  threads: CommentThread[],
+  fullText: string,
+  claimed: Array<{ from: number; to: number }>,
+): Array<{ thread: CommentThread; kind: ThreadDecorationKind; from: number; to: number }> {
+  const candidates = threads
+    .map((thread) => ({ thread, kind: threadDecorationKind(thread) }))
+    .filter((c): c is { thread: CommentThread; kind: ThreadDecorationKind } =>
+      Boolean(c.kind && c.thread.target.anchorText),
+    )
+    .sort(
+      (a, b) =>
+        KIND_PRIORITY[a.kind] - KIND_PRIORITY[b.kind] || b.thread.createdAt - a.thread.createdAt,
+    );
+
+  const taken = [...claimed];
+  const picked = [];
+  for (const { thread, kind } of candidates) {
+    const anchor = thread.target.anchorText!;
+    const from = fullText.indexOf(anchor);
+    if (from === -1) continue;
+    const to = from + anchor.length;
+    if (taken.some((r) => from < r.to && to > r.from)) continue;
+    taken.push({ from, to });
+    picked.push({ thread, kind, from, to });
+  }
+  return picked;
 }

@@ -18,6 +18,9 @@ export class VersoTaskCoordinator {
   ) {}
 
   async submitNewTask(target: TaskTarget, instruction: string): Promise<CommentThread> {
+    if (target.anchorText) {
+      this.store.supersedeOpenThreads(target.path, target.anchorText);
+    }
     const thread = this.store.createThread(target, instruction);
     this.store.addActivity(
       target.path,

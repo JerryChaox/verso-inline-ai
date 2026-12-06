@@ -269,7 +269,8 @@ export function buildCliCommandTemplate(
     case "agy":
       return `${quotedBin} -p "{{prompt}}" --dangerously-skip-permissions`;
     case "claude":
-      return `${quotedBin} -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"`;
+      // Pin the Verso MCP server per run instead of relying on a user-scope `claude mcp add`.
+      return `${quotedBin} -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --allowedTools "mcp__obsidian-verso__*"`;
     case "codex":
       return `${quotedBin} exec "{{prompt}}"`;
     case "gemini":
