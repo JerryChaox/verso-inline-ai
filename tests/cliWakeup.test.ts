@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
 if (typeof (globalThis as { window?: unknown }).window === "undefined") {
@@ -29,7 +32,7 @@ const ANCHOR = "@https://arxiv.org/abs/2611.33102 我想知道这个论文的结
 const STDOUT_AUTH_FAILURE =
   `node -e 'process.stdin.on("data",()=>{}).on("end",()=>{console.log("Invalid API key · Please run /login");process.exit(1)})' "{{prompt}}"`;
 
-function setup(settings: Partial<VersoSettings>) {
+function setup(settings: Partial<VersoSettings>, vaultPath?: string) {
   const files = new Map([[NOTE, `# Notes\n\n${ANCHOR}\n`]]);
   const vault = {
     readFile: async (p: string) => files.get(p) ?? null,
@@ -41,6 +44,7 @@ function setup(settings: Partial<VersoSettings>) {
   );
   const notices: string[] = [];
   const server = new VersoMcpServer(store, new VersoToolExecutor(store, vault), {
+    vaultPath,
     onNotice: (m) => notices.push(m),
   });
   const coordinator = new VersoTaskCoordinator(store, {} as BuiltinAgentRunner, server);
@@ -99,6 +103,21 @@ describe("CLI wakeup via real /bin/sh", () => {
 
     expect(store.getThread(thread.id)!.status).toBe("open");
     expect(store.getThread(thread.id)!.lastError).toContain("I don't have access to verso_read_note");
+  });
+});
+
+describe("CLI working directory", () => {
+  it("runs the agent from the vault root and exposes it as VERSO_VAULT_PATH", async () => {
+    const vaultPath = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "verso-vault-")));
+    const { store, submit } = setup(
+      { cliCommandTemplate: `echo "cwd=$(pwd) env=$VERSO_VAULT_PATH"; exit 1 # "{{prompt}}"` },
+      vaultPath,
+    );
+    const thread = await submit();
+    await waitUntilSettled(store, thread.id);
+
+    expect(store.getThread(thread.id)!.lastError).toBe(`cwd=${vaultPath} env=${vaultPath}`);
+    fs.rmSync(vaultPath, { recursive: true });
   });
 });
 
@@ -192,14 +211,20 @@ describe("CLI output helpers and MCP config pinning", () => {
   it("pins the Verso MCP server into Claude Code runs and upgrades saved legacy templates", () => {
     const template = buildCliCommandTemplate("claude", "/opt/homebrew/bin/claude");
     expect(template).toContain('--mcp-config "{{mcpConfig}}" --strict-mcp-config');
-    expect(template).toContain('--tools "WebFetch,WebSearch" --permission-mode dontAsk');
+    expect(template).toContain('--tools "Read,WebFetch,WebSearch" --permission-mode dontAsk');
+    // A blanket "Read" approval would let the agent read any file on disk; cwd (the vault) scopes it.
+    expect(template).toContain('--allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"');
     expect(buildCliSpawnCommand(template, { slug: "s", model: "m", prompt: "p", platform: "darwin" })).toContain(
       '--mcp-config "$VERSO_MCP_CONFIG"',
     );
 
-    const legacy = '/opt/homebrew/bin/claude -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"';
-    const store = new VersoStore({ settings: { cliCommandTemplate: legacy } }, async () => {});
-    expect(store.settings.cliCommandTemplate).toBe(template);
+    const shipped = [
+      '/opt/homebrew/bin/claude -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"', // 0.4.1
+      '/opt/homebrew/bin/claude -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"', // 0.4.2
+    ];
+    for (const legacy of shipped) {
+      expect(new VersoStore({ settings: { cliCommandTemplate: legacy } }, async () => {}).settings.cliCommandTemplate).toBe(template);
+    }
 
     const custom = '/opt/homebrew/bin/claude -p "{{prompt}}" --model opus';
     expect(new VersoStore({ settings: { cliCommandTemplate: custom } }, async () => {}).settings.cliCommandTemplate).toBe(custom);

@@ -31,14 +31,26 @@ export function createId(prefix: string): string {
   return `${prefix}_${ts}_${rand}`;
 }
 
-const LEGACY_CLAUDE_TEMPLATE =
-  /^(\S+|"[^"]+") -p "\{\{prompt\}\}" --allowedTools "mcp__obsidian-verso__\*"$/;
+const BIN = String.raw`(\S+|"[^"]+")`;
+/** Default Claude templates shipped by earlier versions, newest last. */
+const LEGACY_CLAUDE_TEMPLATES = [
+  // 0.4.1: relied on a user-scope `claude mcp add`
+  new RegExp(String.raw`^${BIN} -p "\{\{prompt\}\}" --allowedTools "mcp__obsidian-verso__\*"$`),
+  // 0.4.2: no Read, so local PDFs and images in the vault were unreadable
+  new RegExp(
+    String.raw`^${BIN} -p "\{\{prompt\}\}" --mcp-config "\{\{mcpConfig\}\}" --strict-mcp-config --tools "WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__\*,WebFetch,WebSearch"$`,
+  ),
+];
 
-/** Templates saved before 0.4.2 relied on a user-scope `claude mcp add`; pin the MCP config per run instead. */
+/** Upgrades an untouched default Claude template from an earlier version; custom templates are kept. */
 export function upgradeLegacyClaudeTemplate(template: string): string {
-  const m = template.trim().match(LEGACY_CLAUDE_TEMPLATE);
-  if (!m || !/claude"?$/.test(m[1])) return template;
-  return buildCliCommandTemplate("claude", m[1].replace(/^"|"$/g, ""));
+  for (const legacy of LEGACY_CLAUDE_TEMPLATES) {
+    const m = template.trim().match(legacy);
+    if (m && /claude"?$/.test(m[1])) {
+      return buildCliCommandTemplate("claude", m[1].replace(/^"|"$/g, ""));
+    }
+  }
+  return template;
 }
 
 export class VersoStore {

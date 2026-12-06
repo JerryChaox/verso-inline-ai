@@ -16,6 +16,8 @@ interface JsonRpcRequest {
 }
 
 export interface McpServerHooks {
+  /** Vault root on disk: spawned CLI agents run here so vault-relative paths resolve and reads stay scoped. */
+  vaultPath?: string;
   onNotice?: (message: string) => void;
   postWebhook?: (url: string, body: string) => Promise<{ ok: boolean; status: number }>;
 }
@@ -201,6 +203,7 @@ export class VersoMcpServer {
         shell: true,
         // An open-but-silent stdin makes `claude -p` wait 3s and warn; close it when the prompt is an arg.
         stdio: [promptViaArgs ? "ignore" : "pipe", "pipe", "pipe"],
+        cwd: this.hooks.vaultPath,
         env: {
           ...process.env,
           PATH: buildEnrichedPath(process.env.PATH),
@@ -213,6 +216,7 @@ export class VersoMcpServer {
           VERSO_TARGET_SLUG: slug,
           VERSO_COMMENT_ID: thread.id,
           VERSO_PROMPT: prompt,
+          VERSO_VAULT_PATH: this.hooks.vaultPath ?? "",
         },
       });
 

@@ -1,5 +1,14 @@
 import { EditorView } from "@codemirror/view";
-import { MarkdownView, Menu, Notice, Platform, Plugin, normalizePath, requestUrl } from "obsidian";
+import {
+  FileSystemAdapter,
+  MarkdownView,
+  Menu,
+  Notice,
+  Platform,
+  Plugin,
+  normalizePath,
+  requestUrl,
+} from "obsidian";
 import { formatPdfRect } from "./core/pdfSubpath";
 import { describeExecutionRoute } from "./core/routingInfo";
 import { VersoToolExecutor } from "./core/tools";
@@ -98,7 +107,9 @@ export default class ObsidianVersoPlugin extends Plugin {
       pluginVersion: this.manifest.version,
       onQuotaExhausted: (plan) => this.openQuotaExhaustedModal(plan),
     });
+    const adapter = this.app.vault.adapter;
     this.mcpServer = new VersoMcpServer(this.store, this.toolExecutor, {
+      vaultPath: adapter instanceof FileSystemAdapter ? adapter.getBasePath() : undefined,
       onNotice: (message) => new Notice(message),
       postWebhook: async (url, body) => {
         const res = await requestUrl({

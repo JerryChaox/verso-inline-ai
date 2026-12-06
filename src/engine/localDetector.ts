@@ -272,7 +272,9 @@ export function buildCliCommandTemplate(
       // Pin the Verso MCP server per run (no reliance on `claude mcp add`), and run least-privilege:
       // without --tools/--permission-mode the child inherits the user's global mode (often
       // bypassPermissions) and could Bash/Edit the vault around revision locks and human review.
-      return `${quotedBin} -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"`;
+      // Read is deliberately NOT in --allowedTools: dontAsk already allows reads inside the cwd
+      // (the vault), while a blanket "Read" approval would also allow reading any file on disk.
+      return `${quotedBin} -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"`;
     case "codex":
       return `${quotedBin} exec "{{prompt}}"`;
     case "gemini":
