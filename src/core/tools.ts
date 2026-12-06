@@ -399,12 +399,20 @@ export class VersoToolExecutor {
     const base = includeWaitForTasks
       ? VERSO_TOOL_DEFINITIONS
       : VERSO_TOOL_DEFINITIONS.filter((t) => t.name !== "verso_wait_for_tasks");
+    let tools = base;
     if (includeCloudTools) {
       const cloud = this.remoteCloudTools ?? VERSO_CLOUD_TOOL_DEFINITIONS;
       const localNames = new Set(base.map((t) => t.name));
-      return [...base, ...cloud.filter((t) => !localNames.has(t.name))];
+      tools = [...base, ...cloud.filter((t) => !localNames.has(t.name))];
     }
-    return base;
+    return this.humanReviewsSuggestions()
+      ? tools.filter((t) => t.name !== "verso_review_suggestion")
+      : tools;
+  }
+
+  /** In review mode only the human decides on diffs (via the editor buttons, which bypass `execute`). */
+  private humanReviewsSuggestions(): boolean {
+    return this.store.settings.defaultWriteMode === "suggestion";
   }
 
   /**
@@ -531,6 +539,13 @@ export class VersoToolExecutor {
             rationale: args.rationale ? String(args.rationale) : undefined,
           });
         case "verso_review_suggestion":
+          if (this.humanReviewsSuggestions()) {
+            return {
+              ok: false,
+              error:
+                "Suggestion review mode is on: only the human can Accept/Reject suggestions in the editor. Leave the diff pending and reply to the comment.",
+            };
+          }
           return await this.reviewSuggestion(
             String(args.suggestionId ?? ""),
             args.decision === "reject" ? "reject" : "accept",

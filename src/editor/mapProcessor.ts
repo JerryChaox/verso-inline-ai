@@ -7,6 +7,7 @@ import {
   inferAnchorKind,
   layoutVersoMap,
   normalizeAnchorRanges,
+  pickCompanionLeaf,
   parseVersoMapSource,
 } from "../core/versoMap";
 import { t } from "../i18n";
@@ -92,23 +93,20 @@ function getAllMainWorkspaceLeaves(app: App): WorkspaceLeaf[] {
 }
 
 /**
- * Strictly enforce a clean 2-pane split: identify the map's own leaf via `sourcePath`
- * and ALWAYS reuse any other main-workspace leaf as the single right-hand companion pane.
- * Never spawns a 3rd column once a companion pane exists.
+ * Keep a clean 2-pane layout: reuse a pane in another tab group as the companion,
+ * otherwise split the map's pane once.
  */
-function getOrCreateCompanionRightLeaf(app: App, sourcePath: string): WorkspaceLeaf {
+async function getOrCreateCompanionRightLeaf(app: App, sourcePath: string): Promise<WorkspaceLeaf> {
   const allRootLeaves = getAllMainWorkspaceLeaves(app);
 
   const mapLeaf =
     allRootLeaves.find((l) => (l.view as unknown as { file?: TFile }).file?.path === sourcePath) ??
     app.workspace.activeLeaf;
 
-  const existingCompanion = allRootLeaves.find(
-    (l) => l !== mapLeaf && (!mapLeaf || l.parent !== mapLeaf.parent),
-  ) ?? allRootLeaves.find((l) => l !== mapLeaf);
-
-  if (existingCompanion) {
-    return existingCompanion;
+  const companion = pickCompanionLeaf(allRootLeaves, mapLeaf, (l) => l.view.containerEl.isShown());
+  if (companion) {
+    if (!companion.view.containerEl.isShown()) await app.workspace.revealLeaf(companion);
+    return companion;
   }
 
   if (mapLeaf) {
@@ -223,7 +221,7 @@ async function jumpToAnchor(
     return;
   }
 
-  const targetLeaf = getOrCreateCompanionRightLeaf(app, sourcePath);
+  const targetLeaf = await getOrCreateCompanionRightLeaf(app, sourcePath);
   const kind = inferAnchorKind(anchor);
 
   if (kind === "pdf") {

@@ -88,7 +88,11 @@ export function buildReviewPrompt(options: {
   lines.push(
     "4. Question, or an ambiguous, risky, or destructive request: reply with an answer or one specific clarifying question, resolve=false.",
   );
-  lines.push("5. Suggestions: accept or reject if requested with verso_review_suggestion.");
+  lines.push(
+    effectiveMode === "suggestion"
+      ? "5. Suggestions: never accept or reject pending suggestions yourself, including ones you just proposed; the human reviews them in the editor."
+      : "5. Suggestions: accept or reject if requested with verso_review_suggestion.",
+  );
   lines.push(
     "6. Skip threads whose last message is already from an ai author; they await the human. Do not create sessions, automations, or wakeups for this. End with one short status line.",
   );

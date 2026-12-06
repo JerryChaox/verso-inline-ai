@@ -383,3 +383,17 @@ export function layoutVersoMap(spec: VersoMapSpec): VersoMapLayout {
     edges: positionedEdges,
   };
 }
+
+/**
+ * The companion pane must sit in a different tab group than the map: a sibling tab of the
+ * map is hidden behind it, so jumping there would scroll nothing and silently replace a tab
+ * the user is not looking at. Visible panes win; `null` means "open a new split".
+ */
+export function pickCompanionLeaf<L extends { parent: unknown }>(
+  leaves: L[],
+  mapLeaf: L | null,
+  isShown: (leaf: L) => boolean,
+): L | null {
+  const others = leaves.filter((l) => l !== mapLeaf && (!mapLeaf || l.parent !== mapLeaf.parent));
+  return others.find(isShown) ?? others[0] ?? null;
+}

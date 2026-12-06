@@ -9,6 +9,7 @@ import {
   VersoSettings,
 } from "../types";
 import { buildCliCommandTemplate } from "../engine/localDetector";
+import { t } from "../i18n";
 
 export interface QueuedWakeupEvent {
   eventId: string;
@@ -67,8 +68,19 @@ export class VersoStore {
     }
     this.settings.cliCommandTemplate = upgradeLegacyClaudeTemplate(this.settings.cliCommandTemplate);
     this.threads = Array.isArray(initial?.threads) ? initial.threads : [];
+    this.failInterruptedThreads();
     this.suggestions = Array.isArray(initial?.suggestions) ? initial.suggestions : [];
     this.activities = Array.isArray(initial?.activities) ? initial.activities.slice(-200) : [];
+  }
+
+  /** No run survives a reload, so persisted "working" threads would otherwise spin forever and block Enter. */
+  private failInterruptedThreads(): void {
+    for (const thread of this.threads) {
+      if (thread.status !== "working") continue;
+      thread.status = "open";
+      thread.progressLabel = undefined;
+      thread.lastError = t("errorInterruptedByRestart");
+    }
   }
 
   subscribe(listener: StoreListener): () => void {
@@ -190,6 +202,7 @@ export class VersoStore {
     });
     thread.status = resolve ? "resolved" : "awaiting_human";
     thread.progressLabel = undefined;
+    if (resolve) this.removeExternalWakeups(commentId);
     thread.updatedAt = now;
     this.emit();
     return thread;
@@ -201,6 +214,8 @@ export class VersoStore {
     thread.status = status;
     if (status !== "working") thread.progressLabel = undefined;
     if (status !== "open") thread.lastError = undefined;
+    // A run can resolve its thread and keep running; never leave the task queued for MCP clients.
+    if (status === "resolved") this.removeExternalWakeups(commentId);
     thread.updatedAt = Date.now();
     this.emit();
   }

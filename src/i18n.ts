@@ -160,6 +160,7 @@ const MESSAGES = {
     progressMcpPickedUp: "MCP agent picked it up…",
     inlineErrorRetry: "Retry",
     inlineErrorDismiss: "Dismiss",
+    errorInterruptedByRestart: "Interrupted when Obsidian restarted. Click Retry to run it again.",
 
     // Inline editor & diff
     inlineDraftHint: "↵ send to agent · esc cancel",
@@ -364,6 +365,7 @@ const MESSAGES = {
     progressMcpPickedUp: "MCP 客户端已接手…",
     inlineErrorRetry: "重试",
     inlineErrorDismiss: "关闭",
+    errorInterruptedByRestart: "上次运行因 Obsidian 重启而中断，点击「重试」重新运行。",
 
     // Inline editor & diff
     inlineDraftHint: "↵ 发送给 AI · esc 取消",

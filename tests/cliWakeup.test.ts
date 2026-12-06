@@ -157,6 +157,20 @@ describe("wait_for_tasks wakeup", () => {
   });
 });
 
+describe("External task queue", () => {
+  it("drops a queued task as soon as its thread is resolved, even if the agent process lingers", () => {
+    const store = new VersoStore(null, async () => {});
+    const replied = store.createThread({ kind: "markdown", path: NOTE }, "a");
+    const dismissed = store.createThread({ kind: "markdown", path: NOTE }, "b");
+    store.enqueueExternalWakeup(NOTE, replied.id);
+    store.enqueueExternalWakeup(NOTE, dismissed.id);
+
+    store.appendAiReply(replied.id, "done", true);
+    store.resolveThread(dismissed.id);
+    expect(store.getExternalQueueSize()).toBe(0);
+  });
+});
+
 describe("CLI output helpers and MCP config pinning", () => {
   it("bounds captured output and drops warning noise ahead of the real error", () => {
     const out = new BoundedOutput(20);
@@ -178,6 +192,7 @@ describe("CLI output helpers and MCP config pinning", () => {
   it("pins the Verso MCP server into Claude Code runs and upgrades saved legacy templates", () => {
     const template = buildCliCommandTemplate("claude", "/opt/homebrew/bin/claude");
     expect(template).toContain('--mcp-config "{{mcpConfig}}" --strict-mcp-config');
+    expect(template).toContain('--tools "WebFetch,WebSearch" --permission-mode dontAsk');
     expect(buildCliSpawnCommand(template, { slug: "s", model: "m", prompt: "p", platform: "darwin" })).toContain(
       '--mcp-config "$VERSO_MCP_CONFIG"',
     );

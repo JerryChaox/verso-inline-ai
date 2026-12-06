@@ -6,6 +6,7 @@ import {
   layoutVersoMap,
   normalizeAnchorRanges,
   parseVersoMapSource,
+  pickCompanionLeaf,
 } from "../src/core/versoMap";
 import { VersoStore } from "../src/state/store";
 
@@ -125,5 +126,22 @@ describe("verso-map prompt & verso_read_note line grounding", () => {
       { line: 7, endLine: 9, title: "2. Boundary Conditions" },
     ]);
     expect(data.linkedPdfs).toEqual(["Universal-Scaling-Law-Paper.pdf"]);
+  });
+});
+
+describe("verso-map companion pane", () => {
+  it("never reuses a hidden sibling tab of the map; prefers a visible pane in another group", () => {
+    type Leaf = { id: string; parent: object };
+    const left = {}, right = {};
+    const map: Leaf = { id: "map", parent: left };
+    const siblingTab: Leaf = { id: "sibling", parent: left };
+    const hiddenRight: Leaf = { id: "hiddenRight", parent: right };
+    const shownRight: Leaf = { id: "shownRight", parent: right };
+    const shown = new Set(["map", "shownRight"]);
+    const isShown = (l: Leaf) => shown.has(l.id);
+
+    expect(pickCompanionLeaf([map, siblingTab], map, isShown)).toBeNull();
+    expect(pickCompanionLeaf([map, siblingTab, hiddenRight, shownRight], map, isShown)?.id).toBe("shownRight");
+    expect(pickCompanionLeaf([map, siblingTab, hiddenRight], map, isShown)?.id).toBe("hiddenRight");
   });
 });
