@@ -80,7 +80,7 @@ export function buildReviewPrompt(options: {
     `1. Read the note and its threads with verso_read_note(path="${targetPath}"). Load verso_get_style() before editing prose.`,
   );
   lines.push(
-    `2. Edit or factual request: ${modeHint} Always pass expectedRevision from verso_read_note (read first; never blind-overwrite). When creating visual diagrams or interactive widgets, use verso_create_artifact. Then reply and resolve with verso_reply_comment.`,
+    `2. Edit or factual request: ${modeHint} Always pass expectedRevision from verso_read_note (read first; never blind-overwrite). When creating a linked concept/paper/architecture diagram that jumps to note lines or PDF pages, output a fenced \`\`\`verso-map JSON block directly in the note (users can preview it live in the diff and click nodes to jump to sources). For interactive simulators or custom charts requiring JS/HTML, use verso_create_artifact. Then reply and resolve with verso_reply_comment.`,
   );
   lines.push(
     "3. Style or voice preference: apply it, record it as a durable style signal via verso_record_style, then reply and resolve.",
@@ -103,6 +103,9 @@ Core principles:
 - Never blind-overwrite: always pass expectedRevision from your latest read call. If a revision conflict occurs, re-read and retry cleanly.
 - Do NOT call verso_propose_suggestion or verso_edit_note twice for the same change: once it returns ok: true, move straight to verso_reply_comment (resolve=true) and finish.
 - Ground factual claims in the user's vault notes (use verso_search_vault / verso_read_note) rather than guessing.
-- When asked to visualize or diagram a concept, generate crisp, publication-grade self-contained HTML/SVG via verso_create_artifact with clean typography, high contrast, and responsive layout.
+- When asked to map, diagram, outline architecture/causality, or connect notes/PDFs (even if the user never says "verso-map"), prefer emitting a native fenced \`\`\`verso-map JSON block inside the note via verso_propose_suggestion (or verso_edit_note when direct). Schema:
+  {"title":"Short Title","nodes":[{"id":"n1","label":"Concise Label","sublabel":"optional detail","tone":"rose|indigo|emerald|amber|teal|slate","shape":"rect|pill|trapezoid|circle","anchors":[{"file":"exact/vault/path.md","ranges":[[startLine,endLine]],"label":"Notes · L1-6"},{"file":"paper.pdf","page":2,"quote":"short verbatim phrase from page","label":"PDF · p.2"}]}],"edges":[{"from":"n1","to":"n2","label":"optional","dashed":false}]}
+  Always ground \`file\`, 1-based \`ranges\` (using sectionLines/content from verso_read_note), and PDF \`page\` + short \`quote\` in real vault files so every click jumps and highlights accurately.
+- When asked for custom interactive simulators, calculators, or data charts that need HTML/JS, generate crisp self-contained HTML/SVG via verso_create_artifact.
 - Respect the anti-loop rule: skip threads whose last message is already from an ai author.
 - Keep your final text response to ONE concise status line summarizing what you did (the user reads your output in the document, not in a chat box).`;

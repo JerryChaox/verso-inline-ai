@@ -618,6 +618,26 @@ export class VersoToolExecutor {
     const vaultName = this.vault.getVaultName?.();
     const topFolders = this.vault.listTopLevelFolders?.();
 
+    const rawLines = content.split("\n");
+    const sectionLines: Array<{ line: number; endLine: number; title: string }> = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const m = rawLines[i].match(/^#{1,6}\s+(.+)$/);
+      if (m) {
+        if (sectionLines.length > 0) {
+          sectionLines[sectionLines.length - 1].endLine = Math.max(
+            sectionLines[sectionLines.length - 1].line,
+            i,
+          );
+        }
+        sectionLines.push({ line: i + 1, endLine: rawLines.length, title: m[1].trim() });
+      }
+    }
+    const linkedPdfs = Array.from(
+      new Set(
+        [...content.matchAll(/\[\[([^\]|#]+\.pdf)(?:[#|][^\]]*)?\]\]/gi)].map((m) => m[1].trim()),
+      ),
+    );
+
     return {
       ok: true,
       data: {
@@ -625,6 +645,9 @@ export class VersoToolExecutor {
         ...(topFolders && topFolders.length > 0 ? { topFolders } : {}),
         path,
         revision,
+        lineCount: rawLines.length,
+        ...(sectionLines.length > 0 ? { sectionLines } : {}),
+        ...(linkedPdfs.length > 0 ? { linkedPdfs } : {}),
         defaultWriteMode: this.store.settings.defaultWriteMode,
         content,
         unresolvedHumanThreads,

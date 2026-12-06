@@ -81,6 +81,15 @@ export class VersoContextTriggers {
               );
             });
         });
+
+        menu.addItem((item) => {
+          item
+            .setTitle(t("menuGenerateMap"))
+            .setIcon("git-fork")
+            .onClick(() => {
+              void this.triggerGenerateInteractiveMap([file]);
+            });
+        });
       }),
     );
 
@@ -182,6 +191,16 @@ export class VersoContextTriggers {
               void this.triggerForFiles([file]);
             });
         });
+        if (file instanceof TFile && (file.extension === "md" || file.extension === "pdf")) {
+          menu.addItem((item) => {
+            item
+              .setTitle(t("menuGenerateMap"))
+              .setIcon("git-fork")
+              .onClick(() => {
+                void this.triggerGenerateInteractiveMap([file]);
+              });
+          });
+        }
       }),
     );
 
@@ -194,6 +213,14 @@ export class VersoContextTriggers {
             .setIcon("sparkles")
             .onClick(() => {
               void this.triggerForFiles(files);
+            });
+        });
+        menu.addItem((item) => {
+          item
+            .setTitle(t("menuGenerateMap"))
+            .setIcon("git-fork")
+            .onClick(() => {
+              void this.triggerGenerateInteractiveMap(files);
             });
         });
       }),
@@ -298,6 +325,83 @@ export class VersoContextTriggers {
     }
 
     new Notice(`Verso Agent: unsupported view type "${viewType}".`);
+  }
+
+  /**
+   * One-click Interactive Map generator: works from the active Markdown note,
+   * active PDF viewer, or single/multi-file selection in File Explorer.
+   */
+  async triggerGenerateInteractiveMap(files?: TAbstractFile[]): Promise<void> {
+    const isZh = getLocale() === "zh";
+    const singleMapInstruction = isZh
+      ? "把当前笔记的核心结构（以及关联的 PDF 页码）整理成一张可点击的 ```verso-map 交互图谱，追加在笔记末尾。每个节点都绑定真实的笔记行号 ranges（对照 sectionLines）和对应的 PDF 页码/短引文 quote。"
+      : "Synthesize this note's core structure (and any linked PDF pages) into a clickable ```verso-map interactive diagram appended at the bottom of the note. Ground every node with real 1-based line ranges (using sectionLines) and PDF page/quote anchors where applicable.";
+
+    // Case 1: Explicit files from context menu
+    if (files && files.length > 0) {
+      if (files.length === 1 && files[0] instanceof TFile && files[0].extension === "md") {
+        await this.handlers.onDispatchTask(
+          { kind: "markdown", path: files[0].path, writeMode: "suggestion" },
+          singleMapInstruction,
+        );
+        return;
+      }
+      if (files.length === 1 && files[0] instanceof TFile && files[0].extension === "pdf") {
+        const pdfFile = files[0];
+        const targetNotePath = this.handlers.resolvePdfTargetNote
+          ? await this.handlers.resolvePdfTargetNote(pdfFile)
+          : await this.handlers.ensureCompanionNote(pdfFile.path, pdfFile.basename);
+        const pdfMapInstruction = isZh
+          ? `结合论文 PDF "${pdfFile.path}" 和笔记内容，在笔记末尾生成一张可点击的 \`\`\`verso-map 交互图谱，每个核心模块绑定对应的 PDF 页码、短引文 quote 以及笔记行号。`
+          : `Create a clickable \`\`\`verso-map interactive diagram at the bottom of the note mapping the core ideas of "${pdfFile.path}", anchoring each node to real PDF pages, short quotes, and note line ranges.`;
+        await this.handlers.onDispatchTask(
+          {
+            kind: "pdf",
+            path: targetNotePath,
+            sourcePdfPath: pdfFile.path,
+            pdfPage: 1,
+            writeMode: "suggestion",
+          },
+          pdfMapInstruction,
+        );
+        return;
+      }
+
+      const filePaths = files.map((f) => f.path);
+      const firstBase = files[0].name.replace(/\.[^.]+$/, "");
+      const targetPath = await this.handlers.ensureCompanionNote(
+        filePaths[0],
+        `${firstBase} - Interactive Map`,
+      );
+      const multiInstruction = isZh
+        ? `读取以下文件（${filePaths.join("、")}），在笔记末尾生成一张跨文件可点击的 \`\`\`verso-map 交互图谱，把每篇笔记的核心观点串联起来，并为每个节点绑定对应文件的真实行号 ranges。`
+        : `Read these files (${filePaths.join(", ")}) and generate a cross-note clickable \`\`\`verso-map interactive diagram at the bottom of the note connecting their key concepts, grounding each node with real file paths and 1-based line ranges.`;
+      await this.handlers.onDispatchTask(
+        { kind: "files", path: targetPath, filePaths, writeMode: "suggestion" },
+        multiInstruction,
+      );
+      return;
+    }
+
+    // Case 2: Active workspace leaf (Command Palette)
+    const activeLeaf = this.app.workspace.getMostRecentLeaf();
+    if (!activeLeaf) {
+      new Notice(t("mapNeedActiveNote"));
+      return;
+    }
+    const viewType = activeLeaf.view.getViewType();
+    if (viewType === "pdf") {
+      const pdfFile = (activeLeaf.view as unknown as { file?: TFile }).file;
+      if (pdfFile) {
+        await this.triggerGenerateInteractiveMap([pdfFile]);
+        return;
+      }
+    }
+    if (activeLeaf.view instanceof MarkdownView && activeLeaf.view.file) {
+      await this.triggerGenerateInteractiveMap([activeLeaf.view.file]);
+      return;
+    }
+    new Notice(t("mapNeedActiveNote"));
   }
 
   private async triggerForFiles(files: TAbstractFile[]): Promise<void> {

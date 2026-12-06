@@ -6,6 +6,7 @@ import { VersoToolExecutor } from "./core/tools";
 import { ObsidianVaultBridge } from "./core/vaultBridge";
 import { registerVersoArtifactProcessor } from "./editor/artifactProcessor";
 import { createVersoInlineExtension, versoRefreshEffect } from "./editor/inlineExtension";
+import { registerVersoMapProcessor, versoMapHighlightExtension } from "./editor/mapProcessor";
 import { BuiltinAgentRunner } from "./engine/builtinRunner";
 import { VersoTaskCoordinator } from "./engine/coordinator";
 import {
@@ -157,11 +158,16 @@ export default class ObsidianVersoPlugin extends Plugin {
       }),
     );
 
-    // 2. Register Verso Artifact renderer (` ```verso-artifact `)
+    // 2. Register Verso Artifact renderer (` ```verso-artifact `) & Interactive Map (` ```verso-map `)
     registerVersoArtifactProcessor(
       this.app,
       (lang, handler) => this.registerMarkdownCodeBlockProcessor(lang, handler),
       (handler) => this.registerDomEvent(window, "message", handler),
+    );
+    this.registerEditorExtension(versoMapHighlightExtension);
+    registerVersoMapProcessor(
+      this.app,
+      (lang, handler) => this.registerMarkdownCodeBlockProcessor(lang, handler),
     );
 
     // 3. Register PDF Split-Screen Linking, Region Crop, and Bidirectional Jump Bridge
@@ -245,6 +251,14 @@ export default class ObsidianVersoPlugin extends Plugin {
       name: t("cmdCropPdfFigure"),
       callback: () => {
         this.pdfBridge.toggleCropMode();
+      },
+    });
+
+    this.addCommand({
+      id: "generate-interactive-map",
+      name: t("cmdGenerateMap"),
+      callback: () => {
+        void this.triggers.triggerGenerateInteractiveMap();
       },
     });
 
