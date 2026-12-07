@@ -63,7 +63,7 @@ export class VersoPdfBridge {
 
       const targetEl = ev.target instanceof HTMLElement ? ev.target : null;
       if (!targetEl) return;
-      const pageEl = targetEl.closest(".pdfViewer .page[data-page-number], .pdf-viewer .page[data-page-number]") as HTMLElement | null;
+      const pageEl = targetEl.closest<HTMLElement>(".pdfViewer .page[data-page-number], .pdf-viewer .page[data-page-number]");
       if (!pageEl) return;
       if (!ev.altKey && !this.cropModeActive) return;
 
@@ -144,9 +144,7 @@ export class VersoPdfBridge {
       (ev: MouseEvent) => {
         const target = ev.target instanceof HTMLElement ? ev.target : null;
         if (!target) return;
-        const linkEl = target.closest(
-          "a.internal-link, .cm-hmd-internal-link, .cm-underline",
-        ) as HTMLElement | null;
+        const linkEl = target.closest<HTMLElement>("a.internal-link, .cm-hmd-internal-link, .cm-underline");
         if (!linkEl) return;
 
         const parsed = this.extractClickedPdfLinkTarget(linkEl);
@@ -430,9 +428,9 @@ export class VersoPdfBridge {
         };
       };
       const child = viewerHost.viewer?.child;
-      const pageEl = containerEl.querySelector(
+      const pageEl = containerEl.querySelector<HTMLElement>(
         `.pdfViewer .page[data-page-number="${page}"], .pdf-viewer .page[data-page-number="${page}"]`,
-      ) as HTMLElement | null;
+      );
 
       if (pageEl) {
         pageEl.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -528,7 +526,7 @@ export class VersoPdfBridge {
     pageNum: number,
     box: DomBox,
   ): Promise<string | null> {
-    const canvas = pageEl.querySelector("canvas") as HTMLCanvasElement | null;
+    const canvas = pageEl.querySelector("canvas");
     if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
 
     const canvasRect = canvas.getBoundingClientRect();
@@ -728,9 +726,9 @@ export class VersoPdfBridge {
       ) {
         continue;
       }
-      const pageEl = containerEl.querySelector(
+      const pageEl = containerEl.querySelector<HTMLElement>(
         `.pdfViewer .page[data-page-number="${pending.page}"], .pdf-viewer .page[data-page-number="${pending.page}"]`,
-      ) as HTMLElement | null;
+      );
       if (!pageEl) continue;
 
       const r = pageEl.getBoundingClientRect();

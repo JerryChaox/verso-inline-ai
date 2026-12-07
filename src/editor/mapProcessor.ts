@@ -101,11 +101,12 @@ async function getOrCreateCompanionRightLeaf(app: App, sourcePath: string): Prom
 
   const mapLeaf =
     allRootLeaves.find((l) => (l.view as unknown as { file?: TFile }).file?.path === sourcePath) ??
-    app.workspace.activeLeaf;
+    app.workspace.getMostRecentLeaf();
 
   const companion = pickCompanionLeaf(allRootLeaves, mapLeaf, (l) => l.view.containerEl.isShown());
   if (companion) {
-    if (!companion.view.containerEl.isShown()) await app.workspace.revealLeaf(companion);
+    // Brings a background tab to the front; revealLeaf would need minAppVersion 1.7.2.
+    if (!companion.view.containerEl.isShown()) app.workspace.setActiveLeaf(companion, { focus: false });
     return companion;
   }
 
@@ -149,9 +150,9 @@ async function scrollAndFlashPdfPage(
   let pageEl: HTMLElement | null = null;
   for (let i = 0; i < 20; i++) {
     tryNativeScroll();
-    pageEl = container.querySelector(
+    pageEl = container.querySelector<HTMLElement>(
       `.pdfViewer .page[data-page-number="${pageNum}"], .pdf-viewer .page[data-page-number="${pageNum}"]`,
-    ) as HTMLElement | null;
+    );
     if (pageEl) break;
     await new Promise((r) => window.setTimeout(r, 120));
   }
@@ -175,7 +176,7 @@ async function scrollAndFlashPdfPage(
   if (quote && quote.trim().length > 2) {
     const needle = quote.trim().toLowerCase();
     const keywords = needle.split(/\s+/).filter((w) => w.length >= 3);
-    const spans = Array.from(pageEl.querySelectorAll(".textLayer span")) as HTMLElement[];
+    const spans = Array.from(pageEl.querySelectorAll<HTMLElement>(".textLayer span"));
     const matchedRects: DOMRect[] = [];
     for (const sp of spans) {
       const txt = (sp.textContent || "").toLowerCase();

@@ -438,15 +438,16 @@ export class VersoSettingTab extends PluginSettingTab {
       text: isActive ? t("btnConnected") : t("btnConnect"),
       attr: { type: "button" },
     });
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => {
       btn.disabled = true;
-      await this.callbacks.onConnectLocalCli(agent);
-      this.lastBannerText = t("bannerLocalCliActive", {
-        port: this.store.settings.mcpPort,
-        name: agent.name,
+      void this.callbacks.onConnectLocalCli(agent).then(() => {
+        this.lastBannerText = t("bannerLocalCliActive", {
+          port: this.store.settings.mcpPort,
+          name: agent.name,
+        });
+        this.lastTestLabel = "";
+        this.display();
       });
-      this.lastTestLabel = "";
-      this.display();
     });
   }
 

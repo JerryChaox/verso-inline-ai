@@ -1410,13 +1410,14 @@
 }
 
 /* Line highlight flashed inside target Markdown / code pane when jumping from a Verso Map node */
-.cm-line.verso-map-line-flash {
-  background: rgba(245, 158, 11, 0.20) !important;
+/* Selector specificity (not an important flag) wins over theme active-line backgrounds */
+.markdown-source-view.mod-cm6 .cm-content > .cm-line.verso-map-line-flash {
+  background: rgba(245, 158, 11, 0.20);
   box-shadow: inset 3px 0 0 #f59e0b;
   transition: background 0.25s ease;
 }
 
-.theme-dark .cm-line.verso-map-line-flash {
-  background: rgba(245, 158, 11, 0.24) !important;
+.theme-dark .markdown-source-view.mod-cm6 .cm-content > .cm-line.verso-map-line-flash {
+  background: rgba(245, 158, 11, 0.24);
   box-shadow: inset 3px 0 0 #fbbf24;
 }
