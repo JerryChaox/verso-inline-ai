@@ -9,6 +9,12 @@ import {
   normalizePath,
   requestUrl,
 } from "obsidian";
+import {
+  describeEngineForFeedback,
+  FeedbackEnvironment,
+  FeedbackSentiment,
+  redactErrorForFeedback,
+} from "./core/feedback";
 import { formatPdfRect } from "./core/pdfSubpath";
 import { describeExecutionRoute } from "./core/routingInfo";
 import { VersoToolExecutor } from "./core/tools";
@@ -39,6 +45,7 @@ import {
   PersistedData,
   TaskTarget,
 } from "./types";
+import { FeedbackModal } from "./ui/feedbackModal";
 import { VersoQuotaModal } from "./ui/quotaModal";
 import { VersoSettingTab } from "./ui/settingsTab";
 
@@ -94,7 +101,7 @@ export default class ObsidianVersoPlugin extends Plugin {
           body,
           throw: false,
         });
-        let parsed: unknown = null;
+        let parsed: unknown;
         try {
           parsed = res.json;
         } catch {
@@ -107,9 +114,8 @@ export default class ObsidianVersoPlugin extends Plugin {
       pluginVersion: this.manifest.version,
       onQuotaExhausted: (plan) => this.openQuotaExhaustedModal(plan),
     });
-    const adapter = this.app.vault.adapter;
     this.mcpServer = new VersoMcpServer(this.store, this.toolExecutor, {
-      vaultPath: adapter instanceof FileSystemAdapter ? adapter.getBasePath() : undefined,
+      vaultPath: this.getVaultBasePath(),
       onNotice: (message) => new Notice(message),
       postWebhook: async (url, body) => {
         const res = await requestUrl({
@@ -148,6 +154,19 @@ export default class ObsidianVersoPlugin extends Plugin {
         },
         onResolveThread: (commentId) => {
           this.store.resolveThread(commentId);
+        },
+        onFeedbackForError: (thread) => {
+          const path = thread.target.path;
+          const name = path.split("/").pop() ?? path;
+          this.openFeedback({
+            sentiment: "issue",
+            context: redactErrorForFeedback(thread.lastError ?? "", [
+              this.getVaultBasePath(),
+              path,
+              name,
+              name.replace(/\.[^.]+$/, ""),
+            ]),
+          });
         },
         onReviewSuggestion: (suggestionId, decision) => {
           const suggestion = this.store.suggestions.find((s) => s.id === suggestionId);
@@ -250,6 +269,13 @@ export default class ObsidianVersoPlugin extends Plugin {
 
     // 5. Commands
     this.addCommand({
+      id: "open-feedback",
+      name: t("commandOpenFeedback"),
+      callback: () => this.openFeedback(),
+    });
+    this.store.setFeedbackPromptHandler(() => this.showFeedbackPrompt());
+
+    this.addCommand({
       id: "ask-agent",
       name: t("cmdAskAgent"),
       callback: () => {
@@ -324,6 +350,7 @@ export default class ObsidianVersoPlugin extends Plugin {
       onConnectLocalCli: (agent) => this.connectLocalCli(agent),
       onTestActiveLocal: () => this.testActiveLocal(),
       getActiveEngineSummary: () => this.getActiveEngineSummary(),
+      onOpenFeedback: () => this.openFeedback(),
     });
     this.addSettingTab(this.settingTab);
 
@@ -537,6 +564,41 @@ export default class ObsidianVersoPlugin extends Plugin {
       return testLocalCliConnection(cli, this.mcpServer.getHealthUrl(), this.httpProbe);
     }
     return { ok: false, latencyMs: 0, detail: "No active local AI selected" };
+  }
+
+  private getVaultBasePath(): string | undefined {
+    const adapter = this.app.vault.adapter;
+    return adapter instanceof FileSystemAdapter ? adapter.getBasePath() : undefined;
+  }
+
+  private getFeedbackEnvironment(): FeedbackEnvironment {
+    return {
+      engineMode: describeEngineForFeedback(this.store.settings),
+      pluginVersion: this.manifest.version,
+      os: Platform.isMacOS ? "macOS" : Platform.isWin ? "Windows" : Platform.isLinux ? "Linux" : "Desktop",
+      locale: getLocale(),
+    };
+  }
+
+  openFeedback(options: { sentiment?: FeedbackSentiment; context?: string } = {}): void {
+    new FeedbackModal(this.app, {
+      cloudBaseUrl: (this.store.settings.cloudWorkerUrl || DEFAULT_VERSO_CLOUD_URL).replace(/\/+$/, ""),
+      environment: this.getFeedbackEnvironment(),
+      ...options,
+    }).open();
+  }
+
+  /** One-time, non-modal hint after a few local wins; only a click opens the Feedback window. */
+  private showFeedbackPrompt(): void {
+    const fragment = createFragment((frag) => {
+      frag.createSpan({ text: `${t("noticeFeedbackPrompt")} ` });
+      const action = frag.createEl("a", { text: t("noticeFeedbackPromptAction"), href: "#" });
+      action.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        this.openFeedback();
+      });
+    });
+    new Notice(fragment, 15000);
   }
 
   getActiveEngineSummary(): string {

@@ -136,6 +136,9 @@ export interface VersoSettings {
   ollamaBaseUrl: string;
   lmStudioBaseUrl: string;
   lastLocalScan: LocalScanResult | null;
+  /** Local-only counters for the one-time feedback hint; never sent anywhere. */
+  completedSuccessCount: number;
+  feedbackPromptShown: boolean;
 }
 
 export interface PersistedData {
@@ -179,6 +182,8 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   ollamaBaseUrl: "http://127.0.0.1:11434",
   lmStudioBaseUrl: "http://127.0.0.1:1234",
   lastLocalScan: null,
+  completedSuccessCount: 0,
+  feedbackPromptShown: false,
 };
 
 export interface JsonSchemaProperty {

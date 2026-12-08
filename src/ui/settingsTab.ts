@@ -1,4 +1,5 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
+import { DISCORD_INVITE_URL } from "../core/feedback";
 import { describeExecutionRoute } from "../core/routingInfo";
 import { ConnectionTestResult } from "../engine/localDetector";
 import { VersoMcpServer } from "../engine/mcpServer";
@@ -26,6 +27,7 @@ export interface SettingsTabCallbacks {
   onConnectLocalCli: (agent: DetectedCliAgent) => Promise<boolean>;
   onTestActiveLocal: () => Promise<ConnectionTestResult>;
   getActiveEngineSummary: () => string;
+  onOpenFeedback: () => void;
 }
 
 export class VersoSettingTab extends PluginSettingTab {
@@ -36,6 +38,7 @@ export class VersoSettingTab extends PluginSettingTab {
   private lastBannerText = "";
   private lastTestLabel = "";
   private testing = false;
+  private autoScanStarted = false;
 
   constructor(
     app: App,
@@ -56,16 +59,32 @@ export class VersoSettingTab extends PluginSettingTab {
     const s = this.store.settings;
     if (s.activeLocalAi !== "none") return "local";
     if (s.engineMode === "builtin" || s.engineMode === "external_mcp") return "advanced";
-    return "cloud";
+    // Still on the default engine with no Cloud token: lead with whatever is already installed locally.
+    const unconfigured = s.engineMode === "verso_cloud" && !s.cloudToken.trim();
+    const scan = s.lastLocalScan;
+    const foundLocal =
+      !scan || scan.httpServices.some((h) => h.available) || scan.cliAgents.some((c) => c.installed);
+    return unconfigured && foundLocal ? "local" : "cloud";
+  }
+
+  hide(): void {
+    this.autoScanStarted = false;
   }
 
   display(): void {
+    // First visit: look for local AI on PATH and 127.0.0.1 only, so installed agents show up without a click.
+    if (!this.store.settings.lastLocalScan && !this.scanning && !this.autoScanStarted) {
+      this.autoScanStarted = true;
+      void this.triggerLocalScan();
+      return;
+    }
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("verso-settings-root");
 
     const currentTab = this.resolveInitialTab();
-    this.activeTab = currentTab;
+    // Pick the default tab only once the first scan has answered what is installed.
+    if (!this.scanning) this.activeTab = currentTab;
 
     // 1. Heading + Active Engine Pill + Segmented Tabs
     new Setting(containerEl).setName(t("headingAiEngine")).setHeading();
@@ -136,8 +155,12 @@ export class VersoSettingTab extends PluginSettingTab {
       .setDesc(t("communityDesc"))
       .addButton((btn) =>
         btn
-          .setButtonText(t("btnJoinDiscord"))
-          .onClick(() => window.open("https://discord.gg/Ug6sdzPBsk", "_blank")),
+          .setButtonText(t("btnSendFeedback"))
+          .setCta()
+          .onClick(() => this.callbacks.onOpenFeedback()),
+      )
+      .addButton((btn) =>
+        btn.setButtonText(t("btnJoinDiscord")).onClick(() => window.open(DISCORD_INVITE_URL, "_blank")),
       )
       .addButton((btn) =>
         btn

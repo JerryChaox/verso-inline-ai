@@ -8,6 +8,7 @@ import {
   TaskTarget,
   VersoSettings,
 } from "../types";
+import { FEEDBACK_PROMPT_AFTER_SUCCESSES } from "../core/feedback";
 import { buildCliCommandTemplate } from "../engine/localDetector";
 import { t } from "../i18n";
 
@@ -64,6 +65,7 @@ export class VersoStore {
   private externalWaiters: Waiter[] = [];
   private persistFn: (data: PersistedData) => Promise<void>;
   private saveTimer: number | null = null;
+  private feedbackPromptHandler: (() => void) | null = null;
 
   constructor(
     initial: Partial<PersistedData> | null,
@@ -93,6 +95,22 @@ export class VersoStore {
       thread.progressLabel = undefined;
       thread.lastError = t("errorInterruptedByRestart");
     }
+  }
+
+  setFeedbackPromptHandler(handler: (() => void) | null): void {
+    this.feedbackPromptHandler = handler;
+  }
+
+  /** An accepted diff, or a task the agent finished without one. Fires the feedback hint once. */
+  private recordSuccess(): void {
+    const count = this.settings.completedSuccessCount + 1;
+    const due = count >= FEEDBACK_PROMPT_AFTER_SUCCESSES && !this.settings.feedbackPromptShown;
+    this.settings = {
+      ...this.settings,
+      completedSuccessCount: count,
+      feedbackPromptShown: this.settings.feedbackPromptShown || due,
+    };
+    if (due) this.feedbackPromptHandler?.();
   }
 
   subscribe(listener: StoreListener): () => void {
@@ -215,6 +233,8 @@ export class VersoStore {
     thread.status = resolve ? "resolved" : "awaiting_human";
     thread.progressLabel = undefined;
     if (resolve) this.removeExternalWakeups(commentId);
+    // A proposed diff only counts once the human accepts it.
+    if (resolve && !this.suggestions.some((s) => s.commentId === commentId)) this.recordSuccess();
     thread.updatedAt = now;
     this.emit();
     return thread;
@@ -322,6 +342,7 @@ export class VersoStore {
   setSuggestionStatus(suggestionId: string, status: PendingSuggestion["status"]): void {
     const suggestion = this.getSuggestion(suggestionId);
     if (!suggestion) return;
+    if (status === "accepted" && suggestion.status !== "accepted") this.recordSuccess();
     suggestion.status = status;
     this.emit();
   }

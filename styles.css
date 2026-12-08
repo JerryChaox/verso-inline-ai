@@ -1421,3 +1421,49 @@
   background: rgba(245, 158, 11, 0.24);
   box-shadow: inset 3px 0 0 #fbbf24;
 }
+
+/* Feedback window (opened only by the user) */
+.verso-feedback-modal .modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.verso-feedback-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.verso-feedback-chip {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: var(--font-ui-small);
+}
+
+.verso-feedback-chip.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.verso-feedback-message {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  font-size: var(--font-ui-medium);
+}
+
+.verso-feedback-contact {
+  width: 100%;
+}
+
+.verso-feedback-meta {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.verso-feedback-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

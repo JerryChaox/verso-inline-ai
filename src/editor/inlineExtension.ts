@@ -30,6 +30,7 @@ export interface InlineExtensionCallbacks {
   }) => void;
   onReplyThread: (commentId: string, replyText: string) => void;
   onResolveThread: (commentId: string) => void;
+  onFeedbackForError: (thread: CommentThread) => void;
   onReviewSuggestion: (suggestionId: string, decision: "accept" | "reject") => void;
 }
 
@@ -105,6 +106,16 @@ class ErrorBadgeWidget extends WidgetType {
       ev.preventDefault();
       ev.stopPropagation();
       this.callbacks.onResolveThread(this.thread.id);
+    });
+
+    const feedback = pill.createEl("button", {
+      cls: "verso-error-action",
+      text: t("inlineErrorFeedback"),
+    });
+    feedback.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.callbacks.onFeedbackForError(this.thread);
     });
     return pill;
   }
