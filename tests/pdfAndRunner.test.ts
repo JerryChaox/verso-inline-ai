@@ -5,16 +5,22 @@ if (typeof (globalThis as { window?: unknown }).window === "undefined") {
 }
 
 const requestUrl = vi.fn();
+const loadPdfJs = vi.fn();
 vi.mock("obsidian", () => ({
   Notice: class {},
   Platform: { isMacOS: true, isWin: false, isLinux: false },
   requestUrl: (req: unknown) => requestUrl(req),
+  loadPdfJs: () => loadPdfJs(),
+  normalizePath: (p: string) => p,
+  TFile: class {},
+  MarkdownView: class {},
 }));
 
 import { buildReviewPrompt } from "../src/core/prompt";
 import { joinTextItems, PDF_LIMITS, PdfDocumentLike, readPdfText } from "../src/core/pdfText";
 import { VersoToolExecutor } from "../src/core/tools";
-import type { FileContextInfo, VaultBridge } from "../src/core/vaultBridge";
+import { ObsidianVaultBridge, type FileContextInfo, type VaultBridge } from "../src/core/vaultBridge";
+import { TFile, type App } from "obsidian";
 import { BuiltinAgentRunner } from "../src/engine/builtinRunner";
 import { LargeResultFolder, measureEdit, runToolCalls } from "../src/engine/toolBatch";
 import { setLocaleOverrideForTest } from "../src/i18n";
@@ -24,7 +30,7 @@ import type { ToolCallResult } from "../src/types";
 setLocaleOverrideForTest("en");
 
 /** A pdf.js-shaped document whose pages are lists of lines, emitted as text items with hasEOL. */
-function fakePdf(pages: string[][], opts: { failOnPage?: number } = {}) {
+function fakePdf(pages: string[][], opts: { failOnPage?: number; failDestroy?: boolean } = {}) {
   const state = { destroyed: 0, pagesRead: [] as number[], cleanedUp: 0 };
   const doc: PdfDocumentLike = {
     numPages: pages.length,
@@ -42,6 +48,7 @@ function fakePdf(pages: string[][], opts: { failOnPage?: number } = {}) {
     },
     async destroy() {
       state.destroyed++;
+      if (opts.failDestroy) throw new Error("worker gone");
     },
   };
   return { doc, state, open: async () => doc };
@@ -132,10 +139,50 @@ describe("Local PDF text extraction", () => {
     expect(centered.matched).toBe(true);
   });
 
-  it("destroys the document even when a page fails to parse", async () => {
+  it("skips a page that fails to parse, reports it, and still destroys the document", async () => {
     const { open, state } = fakePdf(paper, { failOnPage: 2 });
-    await expect(readPdfText(open, {})).rejects.toThrow("corrupt page");
+    const view = await readPdfText(open, { query: "Boundary Conditions" });
+    expect(view.unreadablePages).toEqual([2]);
+    expect(view.pages[0].page).toBe(5);
     expect(state.destroyed).toBe(1);
+  });
+
+  it("keeps the extracted text when destroy itself fails", async () => {
+    const { open, state } = fakePdf(paper, { failDestroy: true });
+    const view = await readPdfText(open, { page: 3 });
+    expect(view.pages[0].text).toContain("Core Finding");
+    expect(state.destroyed).toBe(1);
+  });
+
+  it("tells the agent a scanned PDF has no text layer instead of an empty answer", async () => {
+    const scanned = [[], [], []];
+    for (const opts of [{}, { query: "Results" }, { page: 2 }]) {
+      const view = await readPdfText(fakePdf(scanned).open, opts);
+      expect(view.hint).toContain("no extractable text");
+      expect(view.hint).toContain("pdf_vision");
+    }
+    expect((await readPdfText(fakePdf(paper).open, {})).hint).not.toContain("no extractable text");
+  });
+
+  it("searches only the first 200 chars of an oversized query", async () => {
+    const view = await readPdfText(fakePdf(paper).open, { query: "Boundary Conditions" + "z".repeat(50_000) });
+    expect(view.query).toHaveLength(200);
+    expect(view.matched).toBe(false);
+  });
+
+  it("frees the pdf.js loading task when an encrypted or corrupt file fails to open", async () => {
+    const file = Object.assign(new TFile(), { path: "p.pdf", extension: "pdf", stat: { size: 3 } });
+    const app = {
+      vault: { getAbstractFileByPath: () => file, readBinary: async () => new ArrayBuffer(3) },
+    } as unknown as App;
+    const destroy = vi.fn(async () => {});
+    loadPdfJs.mockResolvedValue({
+      getDocument: () => ({ promise: Promise.reject(new Error("PasswordException " + "x".repeat(5_000))), destroy }),
+    });
+    const info = await new ObsidianVaultBridge(app).getFileContext("p.pdf");
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(info?.pdfError).toMatch(/^Could not extract PDF text: PasswordException x+$/);
+    expect(info!.pdfError!.length).toBeLessThan(250);
   });
 
   it("rebuilds lines from y positions when pdf.js gives no hasEOL", () => {
@@ -237,6 +284,24 @@ describe("Large result folding", () => {
     expect(contents[1]).not.toContain('"folded"');
     expect(contents[2]).not.toContain('"folded"');
     expect(contents[3]).not.toContain('"folded"'); // verso_read_note has its own supersede rule
+  });
+
+  it("keeps nextPage and the section headings when a default PDF read is folded", () => {
+    const folder = new LargeResultFolder();
+    let content = "";
+    const pageIndex = Array.from({ length: 40 }, (_, i) => ({ page: i + 1, chars: 100, firstLine: "x", headings: [`${i + 1} Section`] }));
+    const result: ToolCallResult = {
+      ok: true,
+      data: { path: "b.pdf", pdf: { pageCount: 40, nextPage: 3, pages: [{ page: 1, text: "t".repeat(3_000) }], pageIndex } },
+    };
+    folder.track("verso_read_file_context", { path: "b.pdf" }, result, (f) => (content = JSON.stringify(f)));
+    for (const n of [1, 2]) folder.track("web_fetch", {}, big(n), () => {});
+    folder.beforeRequest();
+    folder.beforeRequest();
+    const folded = JSON.parse(content) as { nextPage: number; headings: string[] };
+    expect(folded.nextPage).toBe(3);
+    expect(folded.headings).toHaveLength(30);
+    expect(folded.headings[7]).toBe("p.8 8 Section");
   });
 
   it("keeps the PDF path, pages and matches in a folded PDF result", () => {

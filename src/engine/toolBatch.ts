@@ -97,8 +97,9 @@ export function foldToolResult(
     facts = {
       ...pick(data, ["path"]),
       ...pick(args, ["page", "pageEnd", "query"]),
-      ...pick(pdf, ["pageCount", "matched"]),
+      ...pick(pdf, ["pageCount", "matched", "nextPage"]),
       ...(pages.length > 0 ? { pagesShown: pages.map((p) => p.page) } : {}),
+      ...pdfHeadings(pdf.pageIndex),
       ...(Array.isArray(pdf.matches)
         ? { matchedPages: (pdf.matches as Array<{ page?: number }>).map((m) => m.page) }
         : {}),
@@ -112,6 +113,15 @@ export function foldToolResult(
     ...facts,
     preview: preview.replace(/\s+/g, " ").slice(0, PREVIEW_CHARS),
   };
+}
+
+/** The page index's section headings, flattened, so a folded default read still says where each section starts. */
+function pdfHeadings(pageIndex: unknown): Record<string, string[]> {
+  if (!Array.isArray(pageIndex)) return {};
+  const headings = (pageIndex as Array<{ page?: number; headings?: string[] }>)
+    .flatMap((entry) => (entry.headings ?? []).map((h) => `p.${entry.page} ${h}`))
+    .slice(0, 30);
+  return headings.length > 0 ? { headings } : {};
 }
 
 /** Size of the range a write replaced, as counts only: never the note's text. */

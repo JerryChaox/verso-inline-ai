@@ -23,7 +23,7 @@ export interface FileContextInfo {
 }
 
 interface PdfJsLib {
-  getDocument(src: { data: Uint8Array }): { promise: Promise<PdfDocumentLike> };
+  getDocument(src: { data: Uint8Array }): { promise: Promise<PdfDocumentLike>; destroy(): Promise<void> };
 }
 
 export interface VaultBridge {
@@ -248,10 +248,18 @@ export class ObsidianVaultBridge implements VaultBridge {
         info.pdf = await readPdfText(async () => {
           const pdfjs = (await loadPdfJs()) as PdfJsLib;
           const data = new Uint8Array(await this.app.vault.readBinary(file));
-          return pdfjs.getDocument({ data }).promise;
+          const task = pdfjs.getDocument({ data });
+          try {
+            return await task.promise;
+          } catch (err) {
+            // An encrypted or corrupt file rejects before a document exists; free the loading task's worker.
+            await task.destroy().catch(() => undefined);
+            throw err;
+          }
         }, pdf);
       } catch (err) {
-        info.pdfError = `Could not extract PDF text: ${err instanceof Error ? err.message : String(err)}`;
+        const reason = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+        info.pdfError = `Could not extract PDF text: ${reason}`;
       }
     }
     return info;

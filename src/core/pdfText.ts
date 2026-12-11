@@ -53,6 +53,7 @@ export interface PdfTextView {
   matched?: boolean;
   matches?: PdfQueryMatch[];
   nextPage?: number;
+  unreadablePages?: number[];
   hint?: string;
 }
 
@@ -65,7 +66,13 @@ export const PDF_LIMITS = {
   maxMatches: 20,
   /** Pages read for the default index and for query search; later pages need an explicit `page`. */
   scanPages: 300,
+  queryChars: 200,
 } as const;
+
+const NO_TEXT_LAYER_HINT =
+  "The pages read have no extractable text (likely a scanned PDF). Do not guess their content: tell the user, and suggest OCR or clipping the page as a figure for pdf_vision.";
+
+type PageReader = (pageNumber: number) => Promise<string>;
 
 /** Opens the document, reads only what the request needs, and always releases pdf.js memory. */
 export async function readPdfText(
@@ -73,16 +80,35 @@ export async function readPdfText(
   opts: PdfReadOptions,
 ): Promise<PdfTextView> {
   const doc = await open();
+  const unreadablePages: number[] = [];
+  let readPages = 0;
+  let readChars = 0;
+  // One damaged page must not hide the rest of the document.
+  const read: PageReader = async (pageNumber) => {
+    try {
+      const text = await pageText(doc, pageNumber);
+      readPages++;
+      readChars += text.length;
+      return text;
+    } catch {
+      unreadablePages.push(pageNumber);
+      return "";
+    }
+  };
   try {
-    return await buildPdfView(doc, opts);
+    const view = await buildPdfView(doc, opts, read);
+    if (unreadablePages.length > 0) view.unreadablePages = unreadablePages;
+    if (readPages > 0 && readChars === 0) view.hint = NO_TEXT_LAYER_HINT;
+    return view;
   } finally {
-    await doc.destroy();
+    // A failing destroy must not replace the text already extracted.
+    await doc.destroy().catch(() => undefined);
   }
 }
 
-async function buildPdfView(doc: PdfDocumentLike, opts: PdfReadOptions): Promise<PdfTextView> {
+async function buildPdfView(doc: PdfDocumentLike, opts: PdfReadOptions, read: PageReader): Promise<PdfTextView> {
   const pageCount = doc.numPages;
-  const query = opts.query?.trim() ?? "";
+  const query = opts.query?.trim().slice(0, PDF_LIMITS.queryChars) ?? "";
   const pattern = query ? queryPattern(query) : null;
 
   if (opts.page !== undefined) {
@@ -90,7 +116,7 @@ async function buildPdfView(doc: PdfDocumentLike, opts: PdfReadOptions): Promise
     const requestedEnd = opts.pageEnd !== undefined ? clampPage(opts.pageEnd, pageCount) : first;
     const last = Math.min(Math.max(first, requestedEnd), first + PDF_LIMITS.pagesPerCall - 1);
     const texts: Array<{ page: number; text: string }> = [];
-    for (let p = first; p <= last; p++) texts.push({ page: p, text: await pageText(doc, p) });
+    for (let p = first; p <= last; p++) texts.push({ page: p, text: await read(p) });
 
     const view: PdfTextView = { pageCount, pages: [] };
     let budget: number = PDF_LIMITS.totalChars;
@@ -111,7 +137,7 @@ async function buildPdfView(doc: PdfDocumentLike, opts: PdfReadOptions): Promise
 
   const scanned = Math.min(pageCount, PDF_LIMITS.scanPages);
   const texts: string[] = [];
-  for (let p = 1; p <= scanned; p++) texts.push(await pageText(doc, p));
+  for (let p = 1; p <= scanned; p++) texts.push(await read(p));
 
   if (pattern) {
     const hits = texts
