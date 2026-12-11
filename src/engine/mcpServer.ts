@@ -196,7 +196,7 @@ export class VersoMcpServer {
       // The paid Verso Cloud credential reaches only a CLI that is wired to use it.
       const { claude: claudeCloud, codex: codexCloud, codexUrlRejected } = cloudMcpMounts(settings);
       if (codexUrlRejected) {
-        this.store.addActivity(targetPath, t("activityCloudMcpUrlRejected"), "error", thread.id);
+        this.store.addActivity(targetPath, t("activityCloudMcpUrlRejected"), "info", thread.id);
       }
       const slug = computeRevision(targetPath).slice(0, 8);
       const fail = (logLine: string, detail: string) => {

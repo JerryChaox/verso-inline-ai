@@ -1,6 +1,6 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { DISCORD_INVITE_URL } from "../core/feedback";
-import { ConnectionTestResult } from "../engine/localDetector";
+import { cliAgentForTemplate, ConnectionTestResult } from "../engine/localDetector";
 import { cloudBaseUrl, cloudMcpUrl, VersoMcpServer } from "../engine/mcpServer";
 import { getLocale, t } from "../i18n";
 import { alignActiveCliWithTemplate, VersoStore } from "../state/store";
@@ -539,8 +539,14 @@ export class VersoSettingTab extends PluginSettingTab {
           const next = { ...this.store.settings, cliCommandTemplate: val };
           this.store.updateSettings({ cliCommandTemplate: val, ...alignActiveCliWithTemplate(next) });
         });
-        // The CLI may have changed (e.g. Claude → Codex): redraw once editing ends, not on every key.
-        text.inputEl.addEventListener("blur", () => this.display());
+        // Redraw only when editing switched the CLI (e.g. Claude → Codex): a redraw on every blur would
+        // swallow the click that moved focus to another control.
+        const cliAtFocus = () => cliAgentForTemplate(this.store.settings.cliCommandTemplate)?.id;
+        let before = cliAtFocus();
+        text.inputEl.addEventListener("focus", () => (before = cliAtFocus()));
+        text.inputEl.addEventListener("blur", () => {
+          if (cliAtFocus() !== before) this.display();
+        });
       });
     }
 

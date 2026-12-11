@@ -95,7 +95,7 @@ export interface PendingSuggestion {
   createdAt: number;
 }
 
-export type ActivityStatus = "queued" | "running" | "done" | "error" | "awaiting_human";
+export type ActivityStatus = "queued" | "running" | "done" | "error" | "awaiting_human" | "info";
 
 export interface ActivityEntry {
   id: string;
