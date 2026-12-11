@@ -1,7 +1,7 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { DISCORD_INVITE_URL } from "../core/feedback";
 import { ConnectionTestResult } from "../engine/localDetector";
-import { cloudBaseUrl, VersoMcpServer } from "../engine/mcpServer";
+import { cloudBaseUrl, cloudMcpUrl, VersoMcpServer } from "../engine/mcpServer";
 import { getLocale, t } from "../i18n";
 import { alignActiveCliWithTemplate, VersoStore } from "../state/store";
 import {
@@ -373,8 +373,8 @@ export class VersoSettingTab extends PluginSettingTab {
       return;
     }
 
-    const mcpUrl = `${cloudBase}/mcp`;
-    const claudeCmd = `claude mcp add --transport http verso-research ${mcpUrl} --header "Authorization: Bearer ${s.cloudToken.trim()}"`;
+    const mcpUrl = cloudMcpUrl(s) ?? `${cloudBase}/mcp`;
+    const claudeCmd = `claude mcp add --scope user --transport http verso-research ${mcpUrl} --header "Authorization: Bearer ${s.cloudToken.trim()}"`;
     new Setting(group)
       .setName(t("externalMcpName"))
       .setDesc(t("externalMcpDesc"))
@@ -534,12 +534,14 @@ export class VersoSettingTab extends PluginSettingTab {
     );
 
     if (s.wakeupMode === "cli") {
-      new Setting(bridge).setName(t("cliTemplateName")).addText((text) =>
+      new Setting(bridge).setName(t("cliTemplateName")).addText((text) => {
         text.setValue(s.cliCommandTemplate).onChange((val) => {
           const next = { ...this.store.settings, cliCommandTemplate: val };
           this.store.updateSettings({ cliCommandTemplate: val, ...alignActiveCliWithTemplate(next) });
-        }),
-      );
+        });
+        // The CLI may have changed (e.g. Claude → Codex): redraw once editing ends, not on every key.
+        text.inputEl.addEventListener("blur", () => this.display());
+      });
     }
 
     if (s.wakeupMode === "webhook") {

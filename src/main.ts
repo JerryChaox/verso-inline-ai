@@ -32,7 +32,7 @@ import {
   testLocalCliConnection,
   testLocalLlmConnection,
 } from "./engine/localDetector";
-import { removeStaleMcpConfigs, resolveCloudResearchMcp, VersoMcpServer } from "./engine/mcpServer";
+import { cloudMcpMounts, removeStaleMcpConfigs, VersoMcpServer } from "./engine/mcpServer";
 import { getLocale, t } from "./i18n";
 import { VersoStore } from "./state/store";
 import { VersoContextTriggers } from "./triggers/contextTriggers";
@@ -81,7 +81,7 @@ export default class ObsidianVersoPlugin extends Plugin {
   private httpProbe: HttpProbeFn = createObsidianHttpProbe();
 
   async onload(): Promise<void> {
-    if (Platform.isWin) removeStaleMcpConfigs();
+    removeStaleMcpConfigs();
     const saved = (await this.loadData()) as Partial<PersistedData> | null;
     this.store = new VersoStore(saved, async (data) => {
       await this.saveData(data);
@@ -609,7 +609,8 @@ export default class ObsidianVersoPlugin extends Plugin {
     }
     if (s.activeLocalAi !== "none") {
       const name = `${s.activeLocalAiLabel || s.activeLocalAi} · ${t("summaryLocalDirect")}`;
-      return resolveCloudResearchMcp(s) ? `${name} · ${t("summaryResearchMcp")}` : name;
+      const mounts = cloudMcpMounts(s);
+      return mounts.claude || mounts.codex ? `${name} · ${t("summaryResearchMcp")}` : name;
     }
     if (s.engineMode === "verso_cloud") {
       if (s.cachedRunsRemaining !== null) {
@@ -804,7 +805,7 @@ export default class ObsidianVersoPlugin extends Plugin {
     this.pdfBridge?.dispose();
     void this.mcpServer?.stop();
     void this.store?.flushSave();
-    if (Platform.isWin) removeStaleMcpConfigs();
+    removeStaleMcpConfigs();
   }
 
   private refreshOpenEditors(): void {

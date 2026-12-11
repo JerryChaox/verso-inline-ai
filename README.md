@@ -14,7 +14,7 @@
 
 - **No extra subscription**: Click **Detect local AI** (it also runs on its own the first time you open Settings) to find **Claude Code**, **Codex CLI**, **Gemini CLI**, **Ollama** or **LM Studio** on this computer and connect with one click. Or bring your own API key (Gemini, Claude, DeepSeek or any OpenAI-compatible endpoint).
 - **Least privilege by default**: Claude Code runs scoped to your vault folder. It can read the PDFs and images in your vault, but it cannot run shell commands or write files on its own.
-- **Optional cloud research for local CLIs**: With a Verso Cloud token, turn on **Attach Verso Research Cloud MCP** (Settings → Local AI, off by default) to give Claude Code or Codex Verso Cloud's academic search, deep web reading and scanned-PDF parsing for each run. You can also add the same MCP to Claude Code, Codex or any MCP client yourself: Settings → Verso Cloud → **Copy Claude Code command** / **Copy MCP URL**. Tool calls use your Verso Cloud runs.
+- **Optional cloud research for local CLIs**: With a Verso Cloud token, turn on **Attach Verso Research Cloud MCP** (Settings → Local AI, off by default) to give Claude Code or Codex Verso Cloud's academic search, deep web reading and scanned-PDF parsing for each run. You can also add the same MCP to Claude Code, Codex or any MCP client yourself: Settings → Verso Cloud → **Copy Claude Code command** / **Copy MCP URL**. Each research tool call uses 1 Verso Cloud run.
 - **You approve every edit**: In the default review mode, changes arrive as rendered diffs you accept or reject; nothing is rewritten behind your back.
 
 ## Zero-Sidebar `@` Inline Editing, Rendered Diffs, Artifacts & Canvas

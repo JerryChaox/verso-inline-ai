@@ -193,10 +193,11 @@ export class VersoMcpServer {
       }
 
       const cliLabel = settings.activeLocalAiLabel || cliAgentForTemplate(template)?.name || "CLI";
-      const cloudMcp = resolveCloudResearchMcp(settings);
       // The paid Verso Cloud credential reaches only a CLI that is wired to use it.
-      const claudeCloud = cloudMcp && template.includes("{{mcpConfig}}") ? cloudMcp : null;
-      const codexCloud = cloudMcp && templateRunsCli(template, "codex") && CODEX_EXEC.test(template) ? cloudMcp : null;
+      const { claude: claudeCloud, codex: codexCloud, codexUrlRejected } = cloudMcpMounts(settings);
+      if (codexUrlRejected) {
+        this.store.addActivity(targetPath, t("activityCloudMcpUrlRejected"), "error", thread.id);
+      }
       const slug = computeRevision(targetPath).slice(0, 8);
       const fail = (logLine: string, detail: string) => {
         this.store.addActivity(targetPath, logLine, "error", thread.id);
@@ -204,7 +205,8 @@ export class VersoMcpServer {
         this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
       };
 
-      // cmd.exe mangles the JSON's double quotes, so Windows gets --mcp-config as a file path.
+      // cmd.exe mangles the JSON's double quotes, so Windows gets --mcp-config as a file path; so does any run
+      // carrying the paid Cloud token, which must not show up in the process list (`ps`, /proc/<pid>/cmdline).
       let mcpConfigPath: string | undefined;
       const removeMcpConfig = () => {
         // Antivirus or the indexer can hold the file on Windows (EBUSY); the thread must still settle.
@@ -217,11 +219,16 @@ export class VersoMcpServer {
       const mcpConfigJson = this.buildMcpConfigJson(claudeCloud);
       let cmd: string;
       try {
-        if (process.platform === "win32" && template.includes("{{mcpConfig}}")) {
+        if (template.includes("{{mcpConfig}}") && (process.platform === "win32" || claudeCloud)) {
           mcpConfigPath = path.join(os.tmpdir(), `${MCP_CONFIG_PREFIX}${crypto.randomBytes(8).toString("hex")}.json`);
           fs.writeFileSync(mcpConfigPath, mcpConfigJson, { mode: 0o600, flag: "wx" });
         }
-        cmd = buildCliSpawnCommand(codexCloud ? withCodexCloudMcp(template, codexCloud.url) : template, {
+        const runTemplate = codexCloud
+          ? withCodexCloudMcp(template, codexCloud.url)
+          : claudeCloud
+            ? withClaudeCloudTools(template)
+            : template;
+        cmd = buildCliSpawnCommand(runTemplate, {
           slug,
           model: settings.model || "gemini-2.5-pro",
           prompt,
@@ -260,6 +267,7 @@ export class VersoMcpServer {
           VERSO_MCP_TOKEN: settings.mcpAuthToken,
           VERSO_MCP_AUTHORIZATION: token ? `Bearer ${token}` : "",
           VERSO_MCP_CONFIG: mcpConfigJson,
+          VERSO_MCP_CONFIG_PATH: mcpConfigPath,
           // A paid credential: only Pi, which can route its model calls through Verso Cloud, gets it.
           ...(runsPi
             ? { VERSO_CLOUD_URL: settings.cloudWorkerUrl, VERSO_CLOUD_TOKEN: settings.cloudToken }
@@ -537,18 +545,64 @@ export interface CloudResearchMcp {
 /** The Verso Cloud research MCP for local CLI runs: off unless the user opted in and has a token. */
 export function resolveCloudResearchMcp(settings: VersoSettings): CloudResearchMcp | null {
   const token = settings.cloudToken.trim();
-  if (!settings.attachCloudResearchMcp || !token) return null;
-  return { url: `${cloudBaseUrl(settings)}/mcp`, token };
+  const url = cloudMcpUrl(settings);
+  if (!settings.attachCloudResearchMcp || !token || !url) return null;
+  return { url, token };
 }
 
 export function cloudBaseUrl(settings: VersoSettings): string {
   return (settings.cloudWorkerUrl.trim() || DEFAULT_VERSO_CLOUD_URL).replace(/\/+$/, "");
 }
 
-const CODEX_EXEC = /(\sexec)(?=\s|$)/;
+/** `<cloud>/mcp`, keeping any base path and dropping a query or fragment from a custom Cloud URL. */
+export function cloudMcpUrl(settings: VersoSettings): string | null {
+  try {
+    const url = new URL(cloudBaseUrl(settings));
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    url.pathname = `${url.pathname.replace(/\/+$/, "")}/mcp`;
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+export interface CloudMcpMounts {
+  claude: CloudResearchMcp | null;
+  codex: CloudResearchMcp | null;
+  /** A Codex run would mount it, but the Cloud URL is not safe to put on a command line. */
+  codexUrlRejected: boolean;
+}
+
+/** Where the next CLI run mounts Verso Cloud: a `{{mcpConfig}}` (Claude Code) template, or `codex exec`. */
+export function cloudMcpMounts(settings: VersoSettings): CloudMcpMounts {
+  const cloud = resolveCloudResearchMcp(settings);
+  const template = settings.cliCommandTemplate.trim();
+  if (!cloud || settings.wakeupMode !== "cli") return { claude: null, codex: null, codexUrlRejected: false };
+  const codexRun = templateRunsCli(template, "codex") && CODEX_EXEC.test(template);
+  const urlSafe = SHELL_SAFE_URL.test(cloud.url);
+  return {
+    claude: template.includes("{{mcpConfig}}") ? cloud : null,
+    codex: codexRun && urlSafe ? cloud : null,
+    codexUrlRejected: codexRun && !urlSafe,
+  };
+}
+
+/** The `exec` subcommand right after the executable, never an "exec" inside a quoted path. */
+const CODEX_EXEC = /^(\s*(?:"[^"]*"|\S+))(\s+exec)(?=\s|$)/;
 
 /** Characters that mean the same to /bin/sh and cmd.exe unquoted (no `%`, `&`, `$`, quotes or spaces). */
-const SHELL_SAFE_URL = /^https?:\/\/[A-Za-z0-9.:[\]-]+(\/[A-Za-z0-9._~/-]*)?$/;
+const SHELL_SAFE_URL = /^https?:\/\/[A-Za-z0-9._:[\]-]+(\/[A-Za-z0-9._~/-]*)?$/;
+
+const ALLOWED_TOOLS = /(--allowedTools\s+)(["'])([^"']*)\2/;
+
+/** Pre-approves Verso Cloud's tools in a Claude template whose `--allowedTools` predates them (a customized one). */
+export function withClaudeCloudTools(template: string): string {
+  return template.replace(ALLOWED_TOOLS, (all: string, flag: string, quote: string, list: string) =>
+    list.includes("mcp__verso-cloud__") ? all : `${flag}${quote}${list ? `${list},` : ""}mcp__verso-cloud__*${quote}`,
+  );
+}
 
 /**
  * Mounts Verso Cloud into one `codex exec` run with `-c` overrides. The bearer token is read from
@@ -563,7 +617,7 @@ export function withCodexCloudMcp(template: string, mcpUrl: string): string {
     "mcp_servers.verso-cloud.env_http_headers.Authorization=VERSO_CLOUD_AUTHORIZATION",
     "mcp_servers.verso-cloud.default_tools_approval_mode=approve",
   ].map((kv) => `-c ${kv}`);
-  return template.replace(CODEX_EXEC, `$1 ${overrides.join(" ")}`);
+  return template.replace(CODEX_EXEC, `$1$2 ${overrides.join(" ")}`);
 }
 
 /** Removes `--mcp-config` temp files (they hold the MCP token) left by a quit or a failed cleanup. */
@@ -588,7 +642,10 @@ export interface CliSpawnCommandInput {
   model: string;
   prompt: string;
   mcpUrl?: string;
-  /** Windows only: temp file holding the `{{mcpConfig}}` JSON; POSIX shells expand $VERSO_MCP_CONFIG instead. */
+  /**
+   * Temp file holding the `{{mcpConfig}}` JSON, on Windows and for runs carrying the Cloud token. On POSIX it is
+   * reached through $VERSO_MCP_CONFIG_PATH; without it the shell expands $VERSO_MCP_CONFIG (the JSON itself).
+   */
   mcpConfigPath?: string;
   platform?: NodeJS.Platform;
 }
@@ -624,7 +681,7 @@ export function buildCliSpawnCommand(
       .replace(/\$/g, "\\$")
       .replace(/`/g, "\\`");
     return cmd
-      .replace(/"\{\{mcpConfig\}\}"/g, '"$VERSO_MCP_CONFIG"')
+      .replace(/"\{\{mcpConfig\}\}"/g, input.mcpConfigPath ? '"$VERSO_MCP_CONFIG_PATH"' : '"$VERSO_MCP_CONFIG"')
       .replace(/"\{\{prompt\}\}"/g, '"$VERSO_PROMPT"')
       .replace(/'\{\{prompt\}\}'/g, '"$VERSO_PROMPT"')
       .replace(/\{\{prompt\}\}/g, () => escapedForDoubleQuotes);

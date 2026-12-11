@@ -17,7 +17,10 @@ import {
   buildCliSpawnCommand,
   removeStaleMcpConfigs,
   summarizeCliOutput,
+  cloudMcpMounts,
+  cloudMcpUrl,
   VersoMcpServer,
+  withClaudeCloudTools,
   withCodexCloudMcp,
 } from "../src/engine/mcpServer";
 import { describeExecutionRoute } from "../src/core/routingInfo";
@@ -474,6 +477,55 @@ describe("Verso Cloud research MCP for local CLIs (opt-in)", () => {
     for (const bad of ["https://x.dev/mcp;rm -rf ~", "https://x.dev/$(id)/mcp", "https://x.dev/%PATH%/mcp", 'https://x.dev/"/mcp']) {
       expect(() => withCodexCloudMcp("codex exec -", bad)).toThrow(/plain http/);
     }
+  });
+
+  it("keeps the Cloud token out of Claude's argv: a 0600 config file, removed after the run", async () => {
+    const fakeClaude = path.join(binDir, "claude");
+    fs.writeFileSync(
+      fakeClaude,
+      `#!/bin/sh\necho "argv=$*"\nwhile [ $# -gt 0 ]; do if [ "$1" = --mcp-config ]; then echo "perm=$(ls -l "$2" | cut -c1-10) file=$(cat "$2")"; fi; shift; done\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    // A customized template (extra --model) never got the upgraded --allowedTools.
+    const custom = `${fakeClaude} -p --mcp-config "{{mcpConfig}}" --model sonnet --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*"`;
+    const { output } = await run({ attachCloudResearchMcp: true, activeLocalAi: "claude", cliCommandTemplate: custom });
+
+    const argv = output.slice(output.indexOf("argv="), output.indexOf("perm="));
+    expect(argv).not.toContain("vs_live");
+    expect(argv).toContain('--allowedTools mcp__obsidian-verso__*,mcp__verso-cloud__*');
+    expect(output).toContain("perm=-rw-------");
+    expect(output).toContain('"Authorization":"Bearer vs_live"');
+    const configPath = argv.match(/--mcp-config (\S+)/)![1];
+    expect(fs.existsSync(configPath)).toBe(false);
+
+    // Without the Cloud server the config holds only the loopback MCP and stays an env expansion.
+    const off = await run({ activeLocalAi: "claude", cliCommandTemplate: custom });
+    expect(off.output).toContain('--mcp-config {"mcpServers":{"obsidian-verso"');
+    expect(off.output).not.toContain("mcp__verso-cloud__");
+  });
+
+  it("only mounts where the run can use it, and builds the URL with the URL parser", () => {
+    const base = { attachCloudResearchMcp: true, cloudToken: "vs_live", wakeupMode: "cli" as const };
+    const settings = (over: Partial<VersoSettings>) =>
+      new VersoStore({ settings: { ...base, ...over } }, async () => {}).settings;
+
+    const gemini = cloudMcpMounts(settings({ activeLocalAi: "gemini", cliCommandTemplate: 'gemini -p "{{prompt}}"' }));
+    expect(gemini).toEqual({ claude: null, codex: null, codexUrlRejected: false });
+    const claudeWait = cloudMcpMounts(settings({ wakeupMode: "wait_for_tasks", cliCommandTemplate: buildCliCommandTemplate("claude", "claude") }));
+    expect(claudeWait.claude).toBeNull();
+
+    expect(cloudMcpUrl(settings({ cloudWorkerUrl: "https://x.dev/base/?a=1#frag" }))).toBe("https://x.dev/base/mcp");
+    expect(cloudMcpUrl(settings({ cloudWorkerUrl: "not a url" }))).toBeNull();
+    const underscoreHost = settings({ cloudWorkerUrl: "https://my_worker.dev", cliCommandTemplate: codexTemplate });
+    expect(cloudMcpMounts(underscoreHost).codex?.url).toBe("https://my_worker.dev/mcp");
+    const unsafe = cloudMcpMounts(settings({ cloudWorkerUrl: "https://x.dev/a%20b", cliCommandTemplate: codexTemplate }));
+    expect(unsafe).toMatchObject({ codex: null, codexUrlRejected: true });
+
+    // `exec` is matched after the executable, never inside a quoted path.
+    expect(withCodexCloudMcp('"C:\\tools exec bin\\codex.exe" exec -', "https://x.dev/mcp")).toMatch(
+      /^"C:\\tools exec bin\\codex\.exe" exec -c mcp_servers\.verso-cloud\.url=https:\/\/x\.dev\/mcp /,
+    );
+    expect(withClaudeCloudTools(buildCliCommandTemplate("claude", "claude"))).toBe(buildCliCommandTemplate("claude", "claude"));
   });
 
   it("names the CLI the template really runs in the status, route and activity log", async () => {

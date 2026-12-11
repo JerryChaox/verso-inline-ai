@@ -858,3 +858,513 @@
 .verso-settings-root .setting-item-description:empty {
   display: none;
 }
+
+/* ── PDF Split-Screen Linking, Region Crop & Bidirectional Jump ───────── */
+
+.verso-pdf-marquee {
+  position: absolute;
+  width: 0;
+  height: 0;
+  z-index: 45;
+  pointer-events: none;
+  border: 2px dashed var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+
+.verso-pdf-action-bar {
+  position: fixed;
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: var(--shadow-s);
+}
+
+.verso-pdf-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.verso-pdf-action-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.verso-pdf-action-btn.is-primary {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.verso-pdf-action-btn.is-primary:hover {
+  background: var(--interactive-accent-hover);
+}
+
+.verso-pdf-backlink-box {
+  position: absolute;
+  z-index: 25;
+  border: 1.5px solid color-mix(in srgb, var(--interactive-accent) 68%, transparent);
+  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  border-radius: 3px;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.verso-pdf-backlink-box:hover {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+}
+
+.verso-pdf-backlink-badge {
+  position: absolute;
+  top: -20px;
+  right: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  pointer-events: auto;
+  box-shadow: var(--shadow-s);
+}
+
+.verso-pdf-backlink-box:hover .verso-pdf-backlink-badge {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.verso-pdf-flash-box {
+  position: absolute;
+  z-index: 48;
+  pointer-events: none;
+  border: 2.5px solid var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+  border-radius: 4px;
+  box-sizing: border-box;
+  animation: versoPdfFlash 1.6s ease-out forwards;
+}
+
+@keyframes versoPdfFlash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--interactive-accent) 55%, transparent);
+    opacity: 1;
+  }
+  25% {
+    box-shadow: 0 0 0 10px color-mix(in srgb, var(--interactive-accent) 0%, transparent);
+    opacity: 1;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.verso-jump-flash {
+  background: color-mix(in srgb, var(--interactive-accent) 24%, transparent);
+  border-radius: 4px;
+  transition: background-color 1.1s ease-out;
+}
+
+/* ── Dual-Exit Quota Modal ────────────────────────────────────────────── */
+
+.verso-quota-modal {
+  padding: 4px 2px;
+}
+
+.verso-quota-title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-normal);
+}
+
+.verso-quota-desc {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.verso-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.verso-quota-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.verso-quota-card.is-primary {
+  border-color: color-mix(in srgb, var(--interactive-accent) 60%, transparent);
+  background: color-mix(in srgb, var(--interactive-accent) 7%, var(--background-primary));
+}
+
+.verso-quota-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.verso-quota-card-meta {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.verso-quota-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+
+/* Interactive Diagram-to-Source Map (`verso-map` code block) */
+:root {
+  --verso-map-bg: #fafafb;
+  --verso-map-border: rgba(15, 23, 42, 0.12);
+  --verso-map-edge: rgba(100, 116, 139, 0.65);
+  --verso-map-accent: #7c3aed;
+  --verso-map-text: #0f172a;
+  --verso-map-sub: #475569;
+  --verso-map-rose-bg: rgba(244, 63, 94, 0.10);
+  --verso-map-rose-border: rgba(225, 29, 72, 0.55);
+  --verso-map-indigo-bg: rgba(99, 102, 241, 0.10);
+  --verso-map-indigo-border: rgba(79, 70, 229, 0.55);
+  --verso-map-emerald-bg: rgba(16, 185, 129, 0.10);
+  --verso-map-emerald-border: rgba(5, 150, 105, 0.55);
+  --verso-map-amber-bg: rgba(245, 158, 11, 0.11);
+  --verso-map-amber-border: rgba(217, 119, 6, 0.55);
+  --verso-map-teal-bg: rgba(20, 184, 166, 0.11);
+  --verso-map-teal-border: rgba(13, 148, 136, 0.55);
+  --verso-map-slate-bg: #ffffff;
+  --verso-map-slate-border: rgba(100, 116, 139, 0.45);
+}
+
+.theme-dark {
+  --verso-map-bg: #111318;
+  --verso-map-border: rgba(255, 255, 255, 0.12);
+  --verso-map-edge: rgba(148, 163, 184, 0.6);
+  --verso-map-accent: #f59e0b;
+  --verso-map-text: #f1f5f9;
+  --verso-map-sub: #94a3b8;
+  --verso-map-rose-bg: rgba(244, 63, 94, 0.18);
+  --verso-map-rose-border: rgba(251, 113, 133, 0.72);
+  --verso-map-indigo-bg: rgba(99, 102, 241, 0.18);
+  --verso-map-indigo-border: rgba(129, 140, 248, 0.72);
+  --verso-map-emerald-bg: rgba(16, 185, 129, 0.16);
+  --verso-map-emerald-border: rgba(52, 211, 153, 0.72);
+  --verso-map-amber-bg: rgba(245, 158, 11, 0.18);
+  --verso-map-amber-border: rgba(251, 191, 36, 0.75);
+  --verso-map-teal-bg: rgba(20, 184, 166, 0.16);
+  --verso-map-teal-border: rgba(45, 212, 191, 0.75);
+  --verso-map-slate-bg: #1a1d24;
+  --verso-map-slate-border: rgba(148, 163, 184, 0.42);
+}
+
+.verso-map-card {
+  margin: 12px 0;
+  border: 1px solid var(--verso-map-border);
+  border-radius: 12px;
+  background: var(--verso-map-bg);
+  overflow: hidden;
+  font-family: var(--font-interface);
+}
+
+.verso-map-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--verso-map-border);
+  background: var(--background-secondary);
+}
+
+.verso-map-title-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.verso-map-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--verso-map-accent);
+  white-space: nowrap;
+}
+
+.verso-map-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.verso-map-subtitle {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.verso-map-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.verso-map-btn {
+  height: 24px;
+  min-width: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.verso-map-zoom-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 36px;
+  text-align: center;
+}
+
+.verso-map-viewport {
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  justify-content: center;
+}
+
+.verso-map-stage {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.verso-map-svg {
+  display: block;
+}
+
+.verso-map-svg.is-fit {
+  width: 100%;
+  max-width: 460px;
+  height: auto;
+}
+
+/* PDF amber highlight overlay when jumping from a Verso Map node to a PDF page */
+.verso-map-pdf-flash {
+  position: absolute;
+  pointer-events: none;
+  z-index: 12;
+  background: rgba(245, 158, 11, 0.24);
+  border: 2px solid #f59e0b;
+  border-radius: 6px;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.16);
+  animation: verso-pdf-flash-in 0.35s ease-out;
+}
+
+@keyframes verso-pdf-flash-in {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.verso-map-edge-path {
+  stroke: var(--verso-map-edge);
+  transition: stroke 0.16s ease, stroke-width 0.16s ease;
+}
+
+.verso-map-edge-path.is-active {
+  stroke: var(--verso-map-accent);
+  stroke-width: 2.3;
+}
+
+.verso-map-edge-label {
+  font-size: 10.5px;
+  fill: var(--verso-map-sub);
+  font-family: var(--font-interface);
+}
+
+.verso-map-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.verso-map-node-shape {
+  transition: filter 0.16s ease, stroke-width 0.16s ease, stroke 0.16s ease;
+}
+
+.verso-map-node:hover .verso-map-node-shape {
+  filter: drop-shadow(0 3px 10px rgba(124, 58, 237, 0.18));
+  stroke-width: 2.1;
+}
+
+.verso-map-node.is-selected .verso-map-node-shape {
+  stroke: var(--verso-map-accent);
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 10px rgba(245, 158, 11, 0.35));
+}
+
+.verso-map-node-label {
+  font-size: 13px;
+  font-weight: 600;
+  font-family: var(--font-interface);
+  pointer-events: none;
+}
+
+.verso-map-node-sublabel {
+  font-size: 10.5px;
+  font-family: var(--font-monospace);
+  pointer-events: none;
+}
+
+.verso-map-anchor-dot {
+  fill: var(--verso-map-accent);
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.verso-map-anchor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--verso-map-border);
+  background: var(--background-secondary);
+  min-height: 38px;
+}
+
+.verso-map-anchor-node {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.verso-map-anchor-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.verso-map-anchor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.verso-map-anchor-chip {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  height: auto;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.verso-map-anchor-chip.is-primary {
+  border-color: var(--verso-map-accent);
+  color: var(--verso-map-accent);
+}
+
+.verso-map-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.08);
+  color: var(--text-error);
+  font-size: 12.5px;
+}
+
+/* Line highlight flashed inside target Markdown / code pane when jumping from a Verso Map node */
+/* Selector specificity (not an important flag) wins over theme active-line backgrounds */
+.markdown-source-view.mod-cm6 .cm-content > .cm-line.verso-map-line-flash {
+  background: rgba(245, 158, 11, 0.20);
+  box-shadow: inset 3px 0 0 #f59e0b;
+  transition: background 0.25s ease;
+}
+
+.theme-dark .markdown-source-view.mod-cm6 .cm-content > .cm-line.verso-map-line-flash {
+  background: rgba(245, 158, 11, 0.24);
+  box-shadow: inset 3px 0 0 #fbbf24;
+}
+
+/* Feedback window (opened only by the user) */
+.verso-feedback-modal .modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.verso-feedback-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.verso-feedback-chip {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: var(--font-ui-small);
+}
+
+.verso-feedback-chip.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.verso-feedback-message {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  font-size: var(--font-ui-medium);
+}
+
+.verso-feedback-contact {
+  width: 100%;
+}
+
+.verso-feedback-meta {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.verso-feedback-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
