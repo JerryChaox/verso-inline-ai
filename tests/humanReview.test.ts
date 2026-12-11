@@ -135,3 +135,24 @@ describe("Suggestion range", () => {
     });
   });
 });
+
+describe("Diff card original", () => {
+  it("opens the original only when the suggestion rewrites more than the @ directive", async () => {
+    const note = "# Draft\n\nIntro line.\nSky is green. @fix the colour\n";
+    const files = new Map([["N.md", note]]);
+    const vault = { readFile: async (p: string) => files.get(p) ?? null } as unknown as VaultBridge;
+    const store = new VersoStore({ settings: {} }, async () => {});
+    const executor = new VersoToolExecutor(store, vault);
+    const thread = store.createThread({ kind: "markdown", path: "N.md", anchorText: "Sky is green. @fix the colour" }, "fix the colour");
+    const propose = async (targetText: string, replacementText: string) => {
+      const res = await executor.execute("verso_propose_suggestion", {
+        path: "N.md", expectedRevision: "", targetText, replacementText, commentId: thread.id,
+      });
+      return (res.data as { suggestion: { expandOriginal?: boolean } }).suggestion.expandOriginal;
+    };
+    // Inside the anchor line (the directive alone, or the whole line it sits on): stays collapsed.
+    expect(await propose("@fix the colour", "")).toBe(false);
+    expect(await propose("Sky is green. @fix the colour", "Sky is blue.")).toBe(false);
+    expect(await propose("Intro line.\nSky is green. @fix the colour", "Intro.\nSky is blue.")).toBe(true);
+  });
+});

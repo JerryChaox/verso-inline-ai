@@ -270,6 +270,13 @@ export async function scanLocalAiEnvironment(options?: {
   };
 }
 
+/** Whether the template's executable is this CLI, by file name (so a `my-codex` wrapper is not codex). */
+export function templateRunsCli(template: string, cli: DetectedCliAgent["id"]): boolean {
+  const exe = template.trim().match(/^"([^"]+)"|^(\S+)/);
+  const name = (exe?.[1] ?? exe?.[2] ?? "").split(/[\\/]/).pop() ?? "";
+  return new RegExp(`^${cli}(\\.(exe|cmd|bat))?$`, "i").test(name);
+}
+
 export function buildCliCommandTemplate(
   agentId: DetectedCliAgent["id"],
   binPath: string,

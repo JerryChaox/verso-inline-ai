@@ -773,7 +773,7 @@ export class VersoToolExecutor {
       replacementText,
       rationale: input.rationale,
       // The reviewer must see their own words before accepting a rewrite of them.
-      expandOriginal: (anchor ? targetText.replace(anchor, "") : targetText).trim() !== "",
+      expandOriginal: !(anchor && anchor.includes(targetText.trim())),
     });
     this.store.addActivity(
       input.path,

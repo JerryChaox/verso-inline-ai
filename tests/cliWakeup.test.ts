@@ -11,10 +11,11 @@ import type { VaultBridge } from "../src/core/vaultBridge";
 import { selectThreadDecorations } from "../src/editor/inlineDetection";
 import type { BuiltinAgentRunner } from "../src/engine/builtinRunner";
 import { VersoTaskCoordinator } from "../src/engine/coordinator";
-import { buildCliCommandTemplate, findBinaryInPaths } from "../src/engine/localDetector";
+import { buildCliCommandTemplate, findBinaryInPaths, templateRunsCli } from "../src/engine/localDetector";
 import {
   BoundedOutput,
   buildCliSpawnCommand,
+  removeStaleMcpConfigs,
   summarizeCliOutput,
   VersoMcpServer,
 } from "../src/engine/mcpServer";
@@ -268,6 +269,7 @@ describe("CLI output helpers and MCP config pinning", () => {
       '/opt/homebrew/bin/claude -p "{{prompt}}" --model opus',
       '/opt/homebrew/bin/codex exec --model o3 "{{prompt}}"',
       '/usr/local/bin/my-codex-wrapper exec "{{prompt}}"',
+      '/usr/local/bin/my-codex exec "{{prompt}}"',
     ]) {
       expect(new VersoStore({ settings: { cliCommandTemplate: custom } }, async () => {}).settings.cliCommandTemplate).toBe(custom);
     }
@@ -333,5 +335,60 @@ process.stdin.on("data", (d) => (p += d)).on("end", () => {
       "ERROR: The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account. · warning: Model metadata for `gpt-6.2-sol` not found.",
     );
     fs.rmSync(dir, { recursive: true });
+  });
+});
+
+describe("CLI environment and temp files", () => {
+  const ENV_PROBE = `echo "cloud=$VERSO_CLOUD_TOKEN trust=$GEMINI_CLI_TRUST_WORKSPACE"; exit 1`;
+
+  it("gives the Verso Cloud token and Gemini trust only to the CLIs that need them", async () => {
+    const run = async (settings: Partial<VersoSettings>) => {
+      const { store, submit } = setup({ cloudToken: "vs_test", cliCommandTemplate: ENV_PROBE, ...settings });
+      const thread = await submit();
+      await waitUntilSettled(store, thread.id);
+      return store.getThread(thread.id)!.lastError;
+    };
+    expect(await run({ activeLocalAi: "claude" })).toBe("cloud= trust=");
+    expect(await run({ activeLocalAi: "none", preferPiAgentOnCloud: true })).toBe("cloud=vs_test trust=");
+    expect(await run({ activeLocalAi: "gemini" })).toBe("cloud= trust=true");
+
+    // Hand-configured templates (activeLocalAi "none") are recognised by their executable.
+    expect(templateRunsCli('/opt/homebrew/bin/pi --print "{{prompt}}"', "pi")).toBe(true);
+    expect(templateRunsCli('"C:\\Users\\Li Lei\\AppData\\Roaming\\npm\\gemini.cmd" -p "{{prompt}}"', "gemini")).toBe(true);
+    expect(templateRunsCli("/usr/local/bin/pipx run x", "pi")).toBe(false);
+  });
+
+  it("clears leftover --mcp-config files, which hold the MCP token, but not ones in use", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verso-tmp-"));
+    const stale = path.join(dir, "verso-mcp-old.json");
+    const fresh = path.join(dir, "verso-mcp-new.json");
+    const other = path.join(dir, "other.json");
+    for (const f of [stale, fresh, other]) fs.writeFileSync(f, "{}");
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(stale, hourAgo, hourAgo);
+    fs.utimesSync(other, hourAgo, hourAgo);
+
+    removeStaleMcpConfigs(dir);
+    expect([stale, fresh, other].map((f) => fs.existsSync(f))).toEqual([false, true, true]);
+    fs.rmSync(dir, { recursive: true });
+  });
+});
+
+describe("CLI summary edge cases", () => {
+  it("never lets an unclosed brace, a pasted banner or an 'at …' sentence hide the real error", () => {
+    expect(
+      summarizeCliOutput({ stdout: "", stderr: "Request failed with options {\nERROR: unexpected status 401 Unauthorized: final" })
+        .detail,
+    ).toBe("ERROR: unexpected status 401 Unauthorized: final");
+
+    const prompt = "Notes from my Codex session:\nOpenAI Codex v0.175.0\nfunction f() {";
+    const echoed = ["OpenAI Codex v0.175.0", "--------", "model: m", "--------", "user", ...prompt.split("\n")];
+    expect(
+      summarizeCliOutput({ stdout: "", stderr: [...echoed, "ERROR: quota exceeded"].join("\n"), prompt }).detail,
+    ).toBe("ERROR: quota exceeded");
+
+    expect(summarizeCliOutput({ stdout: "", stderr: "at least one model must be configured" }).detail).toBe(
+      "at least one model must be configured",
+    );
   });
 });

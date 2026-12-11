@@ -32,7 +32,7 @@ import {
   testLocalCliConnection,
   testLocalLlmConnection,
 } from "./engine/localDetector";
-import { VersoMcpServer } from "./engine/mcpServer";
+import { removeStaleMcpConfigs, VersoMcpServer } from "./engine/mcpServer";
 import { getLocale, t } from "./i18n";
 import { VersoStore } from "./state/store";
 import { VersoContextTriggers } from "./triggers/contextTriggers";
@@ -81,6 +81,7 @@ export default class ObsidianVersoPlugin extends Plugin {
   private httpProbe: HttpProbeFn = createObsidianHttpProbe();
 
   async onload(): Promise<void> {
+    if (Platform.isWin) removeStaleMcpConfigs();
     const saved = (await this.loadData()) as Partial<PersistedData> | null;
     this.store = new VersoStore(saved, async (data) => {
       await this.saveData(data);
@@ -801,6 +802,7 @@ export default class ObsidianVersoPlugin extends Plugin {
     this.pdfBridge?.dispose();
     void this.mcpServer?.stop();
     void this.store?.flushSave();
+    if (Platform.isWin) removeStaleMcpConfigs();
   }
 
   private refreshOpenEditors(): void {

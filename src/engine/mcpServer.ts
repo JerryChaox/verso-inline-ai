@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
@@ -9,7 +10,7 @@ import { VersoToolExecutor } from "../core/tools";
 import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread } from "../types";
-import { buildEnrichedPath } from "./localDetector";
+import { buildEnrichedPath, templateRunsCli } from "./localDetector";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -203,13 +204,18 @@ export class VersoMcpServer {
       // cmd.exe mangles the JSON's double quotes, so Windows gets --mcp-config as a file path.
       let mcpConfigPath: string | undefined;
       const removeMcpConfig = () => {
-        if (mcpConfigPath) fs.rmSync(mcpConfigPath, { force: true });
+        // Antivirus or the indexer can hold the file on Windows (EBUSY); the thread must still settle.
+        try {
+          if (mcpConfigPath) fs.rmSync(mcpConfigPath, { force: true });
+        } catch {
+          // left for removeStaleMcpConfigs on the next load
+        }
       };
       let cmd: string;
       try {
         if (process.platform === "win32" && template.includes("{{mcpConfig}}")) {
-          mcpConfigPath = path.join(os.tmpdir(), `verso-mcp-${slug}-${Date.now().toString(36)}.json`);
-          fs.writeFileSync(mcpConfigPath, this.buildMcpConfigJson(), { mode: 0o600 });
+          mcpConfigPath = path.join(os.tmpdir(), `${MCP_CONFIG_PREFIX}${crypto.randomBytes(8).toString("hex")}.json`);
+          fs.writeFileSync(mcpConfigPath, this.buildMcpConfigJson(), { mode: 0o600, flag: "wx" });
         }
         cmd = buildCliSpawnCommand(template, {
           slug,
@@ -227,6 +233,9 @@ export class VersoMcpServer {
       }
       const promptViaArgs = template.includes("{{prompt}}");
       const token = settings.mcpAuthToken.trim();
+      const runsPi =
+        settings.activeLocalAi === "pi" || settings.preferPiAgentOnCloud || templateRunsCli(template, "pi");
+      const runsGemini = settings.activeLocalAi === "gemini" || templateRunsCli(template, "gemini");
 
       const child = spawn(cmd, {
         shell: true,
@@ -242,11 +251,11 @@ export class VersoMcpServer {
           VERSO_MCP_AUTHORIZATION: token ? `Bearer ${token}` : "",
           VERSO_MCP_CONFIG: this.buildMcpConfigJson(),
           // A paid credential: only Pi, which can route its model calls through Verso Cloud, gets it.
-          ...(settings.activeLocalAi === "pi"
+          ...(runsPi
             ? { VERSO_CLOUD_URL: settings.cloudWorkerUrl, VERSO_CLOUD_TOKEN: settings.cloudToken }
             : { VERSO_CLOUD_URL: undefined, VERSO_CLOUD_TOKEN: undefined }),
           // Gemini CLI refuses to run headless in a folder it was never told to trust (the vault).
-          GEMINI_CLI_TRUST_WORKSPACE: "true",
+          GEMINI_CLI_TRUST_WORKSPACE: runsGemini ? "true" : undefined,
           VERSO_TARGET_PATH: targetPath,
           VERSO_TARGET_SLUG: slug,
           VERSO_COMMENT_ID: thread.id,
@@ -504,6 +513,25 @@ export class VersoMcpServer {
   }
 }
 
+const MCP_CONFIG_PREFIX = "verso-mcp-";
+
+/** Removes `--mcp-config` temp files (they hold the MCP token) left by a quit or a failed cleanup. */
+export function removeStaleMcpConfigs(dir = os.tmpdir(), olderThanMs = 60_000): void {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith(MCP_CONFIG_PREFIX) || !name.endsWith(".json")) continue;
+      const file = path.join(dir, name);
+      try {
+        if (Date.now() - fs.statSync(file).mtimeMs >= olderThanMs) fs.rmSync(file, { force: true });
+      } catch {
+        // still held open; try again next time
+      }
+    }
+  } catch {
+    // unreadable temp dir: nothing we can clean
+  }
+}
+
 export interface CliSpawnCommandInput {
   slug: string;
   model: string;
@@ -612,7 +640,7 @@ const CLI_NOISE_LINES = [
   /^\d{4}-\d\d-\d\dT\S+\s+(TRACE|DEBUG|INFO)\b/,
   // Other MCP servers from the user's own config failing to start are not our concern
   /^\d{4}-\d\d-\d\dT\S+\s+WARN\b(?!.*server_name="obsidian-verso")/,
-  /^at\s/,
+  /^at\s+(?:.+?\s+\()?\S+:\d+:\d+\)?(?:\s*\{)?$/,
 ];
 const CLI_ERROR_LINE =
   /\b(error|fatal|failed|refused|unauthori[sz]ed|forbidden|denied|invalid|not found|not recognized|not supported|not inside a trusted|not running in a trusted|quota|rate.?limit|exceeded|timed? ?out|ENOENT|EACCES|401|403|404|429|5\d\d)\b/i;
@@ -655,16 +683,17 @@ export function summarizeCliOutput(output: { stdout: string; stderr: string; pro
   };
 }
 
-function denoiseCliLines(text: string, promptLines: Set<string>): string[] {
+function denoiseCliLines(text: string, promptLines: Set<string>, skipDumps = true): string[] {
   const kept: string[] = [];
   let skip: "banner" | "echo" | "approval" | null = null;
+  let bannerSeen = false;
   let bannerRules = 0;
   let dumpDepth = 0;
   for (const raw of text.replace(ANSI, "").split(/\r?\n/)) {
     const line = raw.trim();
-    if (/^OpenAI Codex v\d/.test(line)) {
+    if (!bannerSeen && skip === null && /^OpenAI Codex v\d/.test(line) && !promptLines.has(line)) {
       skip = "banner";
-      bannerRules = 0;
+      bannerSeen = true;
       continue;
     }
     if (skip === "banner") {
@@ -685,15 +714,19 @@ function denoiseCliLines(text: string, promptLines: Set<string>): string[] {
       if (line.startsWith("- ")) continue;
       skip = null;
     }
-    if (dumpDepth > 0 || /[{[]$/.test(line)) {
+    if (!line || promptLines.has(line)) continue;
+    // A failure line or a fresh log record always ends an object dump, balanced or not.
+    if (/^(ERROR|Error|error|fatal)\b|^\d{4}-\d\d-\d\dT|^…$/.test(line)) dumpDepth = 0;
+    if (skipDumps && (dumpDepth > 0 || /[{[]$/.test(line))) {
       dumpDepth = Math.max(0, dumpDepth + (line.match(/[{[]/g)?.length ?? 0) - (line.match(/[}\]]/g)?.length ?? 0));
       if (!CLI_ERROR_LINE.test(line) || dumpDepth > 0) continue;
     }
-    if (!line || promptLines.has(line) || CLI_NOISE_LINES.some((re) => re.test(line))) continue;
+    if (CLI_NOISE_LINES.some((re) => re.test(line))) continue;
     const readable = readableCliLine(line);
     if (kept[kept.length - 1] !== readable) kept.push(readable);
   }
-  return kept;
+  // An unclosed "{" swallowed everything after it: it was not a dump.
+  return skipDumps && dumpDepth > 0 ? denoiseCliLines(text, promptLines, false) : kept;
 }
 
 /** `2026-…Z ERROR x: msg` → `ERROR x: msg`; `ERROR: {"error":{"message":"…"}}` → `ERROR: …`. */

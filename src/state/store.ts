@@ -56,7 +56,7 @@ export function upgradeLegacyCliTemplate(template: string): string {
   for (const { agent, pattern } of LEGACY_CLI_TEMPLATES) {
     const m = template.trim().match(pattern);
     const bin = m?.[1].replace(/^"|"$/g, "");
-    if (bin && new RegExp(`${agent}(\\.(exe|cmd|bat))?$`, "i").test(bin)) {
+    if (bin && new RegExp(`(^|[\\\\/])${agent}(\\.(exe|cmd|bat))?$`, "i").test(bin)) {
       return buildCliCommandTemplate(agent, bin);
     }
   }
