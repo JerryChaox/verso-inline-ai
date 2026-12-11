@@ -158,7 +158,9 @@ export function formatBackendRequestError(options: {
       ? errOrStatus.message
       : typeof errOrStatus === "number"
         ? `HTTP ${errOrStatus}`
-        : String(errOrStatus ?? "connection failed");
+        : typeof errOrStatus === "string" && errOrStatus
+          ? errOrStatus
+          : "connection failed";
 
   if (!isCloud && isLoopbackUrl(endpointUrl)) {
     const hostDisplay = (() => {

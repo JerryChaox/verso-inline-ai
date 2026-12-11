@@ -964,6 +964,8 @@
 
 .verso-pdf-marquee {
   position: absolute;
+  width: 0;
+  height: 0;
   z-index: 45;
   pointer-events: none;
   border: 2px dashed var(--interactive-accent);

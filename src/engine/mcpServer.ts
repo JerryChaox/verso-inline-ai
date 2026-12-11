@@ -1,4 +1,7 @@
+import * as fs from "node:fs";
 import * as http from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { buildReviewPrompt } from "../core/prompt";
 import { computeRevision } from "../core/revision";
@@ -191,16 +194,43 @@ export class VersoMcpServer {
       const cliLabel = settings.activeLocalAiLabel || "CLI";
       this.store.addActivity(targetPath, `Spawning ${cliLabel}…`, "running", thread.id);
       const slug = computeRevision(targetPath).slice(0, 8);
-      const cmd = buildCliSpawnCommand(template, {
-        slug,
-        model: settings.model || "gemini-2.5-pro",
-        prompt,
-        mcpConfig: this.buildMcpConfigJson(),
-      });
+      const fail = (logLine: string, detail: string) => {
+        this.store.addActivity(targetPath, logLine, "error", thread.id);
+        this.store.markThreadFailed(thread.id, detail);
+        this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
+      };
+
+      // cmd.exe mangles the JSON's double quotes, so Windows gets --mcp-config as a file path.
+      let mcpConfigPath: string | undefined;
+      const removeMcpConfig = () => {
+        if (mcpConfigPath) fs.rmSync(mcpConfigPath, { force: true });
+      };
+      let cmd: string;
+      try {
+        if (process.platform === "win32" && template.includes("{{mcpConfig}}")) {
+          mcpConfigPath = path.join(os.tmpdir(), `verso-mcp-${slug}-${Date.now().toString(36)}.json`);
+          fs.writeFileSync(mcpConfigPath, this.buildMcpConfigJson(), { mode: 0o600 });
+        }
+        cmd = buildCliSpawnCommand(template, {
+          slug,
+          model: settings.model || "gemini-2.5-pro",
+          prompt,
+          mcpUrl: this.getEndpointUrl(),
+          mcpConfigPath,
+        });
+      } catch (err) {
+        removeMcpConfig();
+        this.store.removeExternalWakeups(thread.id);
+        const msg = err instanceof Error ? err.message : String(err);
+        fail(`Failed to start CLI: ${msg}`, msg);
+        return;
+      }
       const promptViaArgs = template.includes("{{prompt}}");
+      const token = settings.mcpAuthToken.trim();
 
       const child = spawn(cmd, {
         shell: true,
+        windowsHide: true,
         // An open-but-silent stdin makes `claude -p` wait 3s and warn; close it when the prompt is an arg.
         stdio: [promptViaArgs ? "ignore" : "pipe", "pipe", "pipe"],
         cwd: this.hooks.vaultPath,
@@ -209,9 +239,14 @@ export class VersoMcpServer {
           PATH: buildEnrichedPath(process.env.PATH),
           VERSO_MCP_URL: this.getEndpointUrl(),
           VERSO_MCP_TOKEN: settings.mcpAuthToken,
+          VERSO_MCP_AUTHORIZATION: token ? `Bearer ${token}` : "",
           VERSO_MCP_CONFIG: this.buildMcpConfigJson(),
-          VERSO_CLOUD_URL: settings.cloudWorkerUrl,
-          VERSO_CLOUD_TOKEN: settings.cloudToken,
+          // A paid credential: only Pi, which can route its model calls through Verso Cloud, gets it.
+          ...(settings.activeLocalAi === "pi"
+            ? { VERSO_CLOUD_URL: settings.cloudWorkerUrl, VERSO_CLOUD_TOKEN: settings.cloudToken }
+            : { VERSO_CLOUD_URL: undefined, VERSO_CLOUD_TOKEN: undefined }),
+          // Gemini CLI refuses to run headless in a folder it was never told to trust (the vault).
+          GEMINI_CLI_TRUST_WORKSPACE: "true",
           VERSO_TARGET_PATH: targetPath,
           VERSO_TARGET_SLUG: slug,
           VERSO_COMMENT_ID: thread.id,
@@ -221,6 +256,8 @@ export class VersoMcpServer {
       });
 
       if (!promptViaArgs) {
+        // A CLI that exits before reading stdin (bad flag, auth) must not crash the plugin with EPIPE.
+        child.stdin?.on("error", () => {});
         child.stdin?.end(prompt);
       }
 
@@ -229,36 +266,27 @@ export class VersoMcpServer {
       child.stdout?.on("data", (chunk: Buffer) => stdout.append(chunk.toString("utf8")));
       child.stderr?.on("data", (chunk: Buffer) => stderr.append(chunk.toString("utf8")));
 
-      const fail = (logLine: string, detail: string) => {
-        this.store.addActivity(targetPath, logLine, "error", thread.id);
-        this.store.markThreadFailed(thread.id, detail);
-        this.hooks.onNotice?.(t("noticeCliError", { name: cliLabel, error: detail }));
-      };
-
       let settled = false;
       child.on("close", (code) => {
         if (settled) return;
         settled = true;
+        removeMcpConfig();
         // The CLI owned this task; never leave it queued for wait_for_tasks clients.
         this.store.removeExternalWakeups(thread.id);
         const current = this.store.getThread(thread.id);
         const stillWorking = current?.status === "working";
 
         if (code !== 0) {
-          const full = summarizeCliOutput({ stdout: stdout.toString(), stderr: stderr.toString() });
-          const detail = truncate(full, 300) || `exit code ${code}`;
-          fail(`External CLI exited with code ${code}: ${full || "(no output)"}`, detail);
+          const { detail, full } = summarizeCliOutput({ stdout: stdout.toString(), stderr: stderr.toString(), prompt });
+          fail(`External CLI exited with code ${code}: ${full || "(no output)"}`, detail || `exit code ${code}`);
           return;
         }
 
         if (stillWorking) {
           const leftSuggestion = this.store.suggestions.some((sg) => sg.commentId === thread.id);
-          const full = summarizeCliOutput({ stdout: stdout.toString(), stderr: stderr.toString() });
+          const { detail, full } = summarizeCliOutput({ stdout: stdout.toString(), stderr: stderr.toString(), prompt });
           if (!leftSuggestion && full) {
-            fail(
-              `External CLI finished without replying: ${full}`,
-              t("cliFinishedWithoutReply", { output: truncate(full, 300) }),
-            );
+            fail(`External CLI finished without replying: ${full}`, t("cliFinishedWithoutReply", { output: detail }));
             return;
           }
           this.store.setThreadStatus(thread.id, "resolved");
@@ -269,6 +297,7 @@ export class VersoMcpServer {
       child.on("error", (err) => {
         if (settled) return;
         settled = true;
+        removeMcpConfig();
         this.store.removeExternalWakeups(thread.id);
         fail(`Failed to spawn CLI: ${err.message}`, err.message);
       });
@@ -427,7 +456,7 @@ export class VersoMcpServer {
     }
 
     if (rpc.method === "tools/call") {
-      const name = String(rpc.params?.name ?? "");
+      const name = typeof rpc.params?.name === "string" ? rpc.params.name : "";
       const args = (rpc.params?.arguments as Record<string, unknown>) ?? {};
       const result = await this.executor.execute(name, args);
       if (name === "verso_wait_for_tasks" && result.ok) {
@@ -479,44 +508,61 @@ export interface CliSpawnCommandInput {
   slug: string;
   model: string;
   prompt: string;
-  /** Inline JSON for `{{mcpConfig}}` on Windows; POSIX shells expand $VERSO_MCP_CONFIG instead. */
-  mcpConfig?: string;
+  mcpUrl?: string;
+  /** Windows only: temp file holding the `{{mcpConfig}}` JSON; POSIX shells expand $VERSO_MCP_CONFIG instead. */
+  mcpConfigPath?: string;
   platform?: NodeJS.Platform;
 }
 
+/** cmd.exe rejects longer command lines; leave headroom for the npm .cmd shim that re-expands them. */
+const WIN_CMD_MAX = 8000;
+
 /**
- * Safely interpolate a user-configured CLI command template.
+ * Safely interpolate a user-configured CLI command template. Default templates feed the prompt
+ * on stdin; these rules cover custom templates that still put `{{prompt}}` on the command line.
  * On POSIX shells, standalone "{{prompt}}" / '{{prompt}}' placeholders expand
  * from the VERSO_PROMPT env var ("$VERSO_PROMPT") so backticks (e.g. ```verso-map),
  * $() command substitutions, quotes, backslashes, and newlines are never parsed
  * by /bin/sh. Any embedded {{prompt}} fallback also escapes backticks along with
  * \, ", and $.
+ * cmd.exe has no reliable escaping inside quotes, so on Windows the prompt is flattened to
+ * one line with `"` and `%` replaced, keeping it inside its quotes and out of %VAR% expansion.
  */
 export function buildCliSpawnCommand(
   template: string,
   input: CliSpawnCommandInput,
 ): string {
   const platform = input.platform ?? process.platform;
-  const escapedForDoubleQuotes = input.prompt
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\$/g, "\\$")
-    .replace(/`/g, "\\`");
-
   let cmd = template
     .replace(/\{\{slug\}\}/g, input.slug)
-    .replace(/\{\{model\}\}/g, input.model);
+    .replace(/\{\{model\}\}/g, input.model)
+    .replace(/\{\{mcpUrl\}\}/g, input.mcpUrl ?? "");
 
   if (platform !== "win32") {
-    cmd = cmd
+    const escapedForDoubleQuotes = input.prompt
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/\$/g, "\\$")
+      .replace(/`/g, "\\`");
+    return cmd
       .replace(/"\{\{mcpConfig\}\}"/g, '"$VERSO_MCP_CONFIG"')
       .replace(/"\{\{prompt\}\}"/g, '"$VERSO_PROMPT"')
       .replace(/'\{\{prompt\}\}'/g, '"$VERSO_PROMPT"')
-      .replace(/\{\{prompt\}\}/g, escapedForDoubleQuotes);
-  } else {
-    cmd = cmd
-      .replace(/\{\{mcpConfig\}\}/g, (input.mcpConfig ?? "").replace(/"/g, '\\"'))
-      .replace(/\{\{prompt\}\}/g, escapedForDoubleQuotes.replace(/\r?\n/g, " "));
+      .replace(/\{\{prompt\}\}/g, () => escapedForDoubleQuotes);
+  }
+
+  const cmdSafePrompt = input.prompt
+    .replace(/\s*\r?\n\s*/g, " ")
+    .replace(/"/g, "'")
+    .replace(/%/g, "\uFF05")
+    .replace(/\\+$/, "");
+  cmd = cmd
+    .replace(/\{\{mcpConfig\}\}/g, () => input.mcpConfigPath ?? "")
+    .replace(/\{\{prompt\}\}/g, () => cmdSafePrompt);
+  if (cmd.length > WIN_CMD_MAX) {
+    throw new Error(
+      `Command is ${cmd.length} characters, over the Windows limit. Use a CLI template that reads the prompt from stdin (no {{prompt}}).`,
+    );
   }
   return cmd;
 }
@@ -551,21 +597,117 @@ export class BoundedOutput {
   }
 }
 
-const CLI_NOISE_LINES = [/^warning\b/i, /^\(node:\d+\) \w*warning/i, /^\(use `node --trace-/i];
+const CLI_NOISE_LINES = [
+  /^Reading additional input from stdin/i,
+  /^warning: no stdin data received/i,
+  /^\(node:\d+\) \w*warning/i,
+  /^\(use `node --trace-/i,
+  /^hook: /,
+  /^mcp: \S+ (started|\(completed\))$/,
+  /^(codex|thinking|exec|tokens used|[\d,]+)$/,
+  /^ERROR: Reconnecting\.\.\. \d+\/\d+$/,
+  /codex_api::endpoint::responses_websocket/,
+  // A stale models cache that Codex refetches by itself (a newer Codex on the machine wrote it)
+  /codex_models_manager::manager: failed to load models cache/,
+  /^\d{4}-\d\d-\d\dT\S+\s+(TRACE|DEBUG|INFO)\b/,
+  // Other MCP servers from the user's own config failing to start are not our concern
+  /^\d{4}-\d\d-\d\dT\S+\s+WARN\b(?!.*server_name="obsidian-verso")/,
+  /^at\s/,
+];
+const CLI_ERROR_LINE =
+  /\b(error|fatal|failed|refused|unauthori[sz]ed|forbidden|denied|invalid|not found|not recognized|not supported|not inside a trusted|not running in a trusted|quota|rate.?limit|exceeded|timed? ?out|ENOENT|EACCES|401|403|404|429|5\d\d)\b/i;
+const MCP_CLUE_LINE = /MCP server unavailable|MCP tool call (cancelled|requires approval)/;
+// eslint-disable-next-line no-control-regex -- ANSI colour codes are what we strip
+const ANSI = /\x1b\[[0-9;]*m/g;
+
+export interface CliSummary {
+  /** One line for the error pill and feedback: the real cause, plus a hint when one helps. */
+  detail: string;
+  /** Denoised output for the activity log, keeping the tail where CLIs print their failure. */
+  full: string;
+}
 
 /**
- * Meaningful CLI output for the user, minus warning noise. stdout comes first: agent CLIs
- * such as `claude -p` print their final error (auth, model, quota) there, not on stderr.
+ * Turns agent CLI output into something a user can act on. Drops Codex's startup banner and its
+ * echo of our prompt (it carries the user's note text, so it must never reach feedback), JS stacks,
+ * object dumps and retry chatter. The headline is short stdout when there is one (`claude -p` and
+ * similar print their final error there), otherwise the last error-looking line, since CLIs print
+ * their real failure last; the first error or an MCP hint rides along when it differs.
  */
-export function summarizeCliOutput(
-  output: { stdout: string; stderr: string },
-  maxLength = 2000,
-): string {
-  const lines = `${output.stdout}\n${output.stderr}`
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !CLI_NOISE_LINES.some((re) => re.test(line)));
-  return truncate(lines.join("\n"), maxLength);
+export function summarizeCliOutput(output: { stdout: string; stderr: string; prompt?: string }): CliSummary {
+  const promptLines = new Set(
+    (output.prompt ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+  );
+  const stdout = denoiseCliLines(output.stdout, promptLines);
+  const lines = [...stdout, ...denoiseCliLines(output.stderr, promptLines)];
+  const stdoutText = stdout.join("\n");
+
+  const errors = lines.filter((line) => CLI_ERROR_LINE.test(line));
+  const headline =
+    stdoutText && stdoutText.length <= 500 ? stdoutText : (errors[errors.length - 1] ?? lines[lines.length - 1] ?? "");
+  const extra = [errors[0], lines.find((line) => MCP_CLUE_LINE.test(line))].find(
+    (line) => line && !headline.includes(line),
+  );
+  const fullText = lines.join("\n");
+  return {
+    detail: extra ? `${truncate(headline, 220)} · ${truncate(extra, 80)}` : truncate(headline, 300),
+    full: fullText.length <= 2000 ? fullText : `…${fullText.slice(-1999)}`,
+  };
+}
+
+function denoiseCliLines(text: string, promptLines: Set<string>): string[] {
+  const kept: string[] = [];
+  let skip: "banner" | "echo" | "approval" | null = null;
+  let bannerRules = 0;
+  let dumpDepth = 0;
+  for (const raw of text.replace(ANSI, "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^OpenAI Codex v\d/.test(line)) {
+      skip = "banner";
+      bannerRules = 0;
+      continue;
+    }
+    if (skip === "banner") {
+      if (/^-{4,}$/.test(line) && ++bannerRules === 2) skip = "echo";
+      continue;
+    }
+    if (skip === "echo") {
+      // Codex prints "user" and then our prompt verbatim; it ends at the first line Codex writes itself.
+      if (line === "user" || promptLines.has(line) || !line) continue;
+      if (!/^(codex|thinking|exec|tokens used)$|^(mcp:|hook:|warning:|ERROR)|^\d{4}-\d\d-\d\dT/i.test(line)) continue;
+      skip = null;
+    }
+    if (/^WARNING: This thread is configured to ask a human/.test(line)) {
+      skip = "approval";
+      continue;
+    }
+    if (skip === "approval") {
+      if (line.startsWith("- ")) continue;
+      skip = null;
+    }
+    if (dumpDepth > 0 || /[{[]$/.test(line)) {
+      dumpDepth = Math.max(0, dumpDepth + (line.match(/[{[]/g)?.length ?? 0) - (line.match(/[}\]]/g)?.length ?? 0));
+      if (!CLI_ERROR_LINE.test(line) || dumpDepth > 0) continue;
+    }
+    if (!line || promptLines.has(line) || CLI_NOISE_LINES.some((re) => re.test(line))) continue;
+    const readable = readableCliLine(line);
+    if (kept[kept.length - 1] !== readable) kept.push(readable);
+  }
+  return kept;
+}
+
+/** `2026-…Z ERROR x: msg` → `ERROR x: msg`; `ERROR: {"error":{"message":"…"}}` → `ERROR: …`. */
+function readableCliLine(line: string): string {
+  const stripped = line.replace(/^\d{4}-\d\d-\d\dT\S+Z\s+/, "");
+  const json = stripped.match(/^(ERROR:?\s*)(\{.*\})$/);
+  if (!json) return stripped;
+  try {
+    const body = JSON.parse(json[2]) as { message?: unknown; error?: { message?: unknown } };
+    const message = body.error?.message ?? body.message;
+    return typeof message === "string" ? `${json[1]}${message}` : stripped;
+  } catch {
+    return stripped;
+  }
 }
 
 function truncate(text: string, max: number): string {

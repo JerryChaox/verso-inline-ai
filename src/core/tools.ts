@@ -101,11 +101,12 @@ export const VERSO_TOOL_DEFINITIONS: ToolDefinition[] = [
         },
         targetText: {
           type: "string",
-          description: "Exact text in the note to replace (for example, the inline '@ ...' directive or selected paragraph).",
+          description:
+            "Exact text in the note to replace: only the inline '@ ...' directive line, or only the text the user asked to change. Never include surrounding paragraphs.",
         },
         replacementText: {
           type: "string",
-          description: "Proposed replacement markdown.",
+          description: "Proposed replacement markdown for targetText alone; never repeat neighboring text that stays unchanged.",
         },
         commentId: { type: "string", description: "Optional comment ID this suggestion addresses." },
         rationale: { type: "string", description: "Short one-sentence rationale shown on the diff card." },
@@ -515,28 +516,28 @@ export class VersoToolExecutor {
     try {
       switch (name) {
         case "verso_read_note":
-          return await this.readNote(String(args.path ?? ""));
+          return await this.readNote(stringArg(args.path));
         case "verso_get_style":
           return await this.getStyle();
         case "verso_record_style":
           return await this.recordStyle(
-            String(args.rule ?? ""),
-            args.category ? String(args.category) : undefined,
+            stringArg(args.rule),
+            optionalString(args.category),
           );
         case "verso_edit_note":
           return await this.editNote(
-            String(args.path ?? ""),
-            String(args.expectedRevision ?? ""),
+            stringArg(args.path),
+            stringArg(args.expectedRevision),
             (args.edits as NoteEditOp[]) ?? [],
           );
         case "verso_propose_suggestion":
           return await this.proposeSuggestion({
-            path: String(args.path ?? ""),
-            expectedRevision: String(args.expectedRevision ?? ""),
-            targetText: String(args.targetText ?? ""),
-            replacementText: String(args.replacementText ?? ""),
-            commentId: args.commentId ? String(args.commentId) : undefined,
-            rationale: args.rationale ? String(args.rationale) : undefined,
+            path: stringArg(args.path),
+            expectedRevision: stringArg(args.expectedRevision),
+            targetText: stringArg(args.targetText),
+            replacementText: stringArg(args.replacementText),
+            commentId: optionalString(args.commentId),
+            rationale: optionalString(args.rationale),
           });
         case "verso_review_suggestion":
           if (this.humanReviewsSuggestions()) {
@@ -547,44 +548,44 @@ export class VersoToolExecutor {
             };
           }
           return await this.reviewSuggestion(
-            String(args.suggestionId ?? ""),
+            stringArg(args.suggestionId),
             args.decision === "reject" ? "reject" : "accept",
           );
         case "verso_reply_comment":
           return this.replyComment(
-            String(args.commentId ?? ""),
-            String(args.message ?? ""),
+            stringArg(args.commentId),
+            stringArg(args.message),
             Boolean(args.resolve),
           );
         case "verso_create_artifact":
           return await this.createArtifact({
-            title: String(args.title ?? "Diagram"),
-            html: String(args.html ?? ""),
-            notePath: args.notePath ? String(args.notePath) : undefined,
-            expectedRevision: args.expectedRevision ? String(args.expectedRevision) : undefined,
-            replaceTargetText: args.replaceTargetText ? String(args.replaceTargetText) : undefined,
+            title: stringArg(args.title, "Diagram"),
+            html: stringArg(args.html),
+            notePath: optionalString(args.notePath),
+            expectedRevision: optionalString(args.expectedRevision),
+            replaceTargetText: optionalString(args.replaceTargetText),
             embedDirectly:
               args.embedDirectly !== undefined ? Boolean(args.embedDirectly) : undefined,
-            commentId: args.commentId ? String(args.commentId) : undefined,
+            commentId: optionalString(args.commentId),
           });
         case "verso_search_vault":
           return await this.searchVault(
-            String(args.query ?? ""),
+            stringArg(args.query),
             typeof args.limit === "number" ? args.limit : 8,
           );
         case "verso_read_file_context":
-          return await this.readFileContext(String(args.path ?? ""));
+          return await this.readFileContext(stringArg(args.path));
         case "verso_canvas_read":
           return await this.canvasRead(
-            String(args.path ?? ""),
+            stringArg(args.path),
             Array.isArray(args.selectedNodeIds)
               ? args.selectedNodeIds.map(String)
               : undefined,
           );
         case "verso_canvas_mutate":
           return await this.canvasMutate(
-            String(args.path ?? ""),
-            String(args.expectedRevision ?? ""),
+            stringArg(args.path),
+            stringArg(args.expectedRevision),
             (args.ops as CanvasMutationOp[]) ?? [],
             Array.isArray(args.anchorNodeIds) ? args.anchorNodeIds.map(String) : undefined,
           );
@@ -760,12 +761,19 @@ export class VersoToolExecutor {
       };
     }
 
+    const { targetText, replacementText } = narrowSuggestion(current, input.targetText, input.replacementText);
+    if (targetText === replacementText) {
+      return { ok: false, error: "replacementText is identical to targetText; nothing to suggest." };
+    }
+    const anchor = input.commentId ? this.store.getThread(input.commentId)?.target.anchorText : undefined;
     const suggestion = this.store.createSuggestion({
       notePath: input.path,
       commentId: input.commentId,
-      targetText: input.targetText,
-      replacementText: input.replacementText,
+      targetText,
+      replacementText,
       rationale: input.rationale,
+      // The reviewer must see their own words before accepting a rewrite of them.
+      expandOriginal: (anchor ? targetText.replace(anchor, "") : targetText).trim() !== "",
     });
     this.store.addActivity(
       input.path,
@@ -1146,4 +1154,61 @@ export class VersoToolExecutor {
 
     return { ok: true, data: { tasks } };
   }
+}
+
+/** Tool arguments are untyped JSON from a model; a non-scalar value reads as missing. */
+function stringArg(value: unknown, fallback = ""): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return fallback;
+}
+
+function optionalString(value: unknown): string | undefined {
+  return stringArg(value) || undefined;
+}
+
+/**
+ * Shrinks a suggestion to the lines that actually change. Models often copy unchanged neighbor
+ * paragraphs into targetText and replacementText, or append the paragraph after the directive to
+ * the replacement; either way the reviewer cannot tell whether their text was touched, and Accept
+ * would duplicate or silently rewrite it. Kept only while the narrowed target still resolves to the
+ * same spot, since suggestions are applied at the first occurrence of targetText.
+ */
+export function narrowSuggestion(
+  note: string,
+  targetText: string,
+  replacementText: string,
+): { targetText: string; replacementText: string } {
+  const start = note.indexOf(targetText);
+  const target = targetText.split("\n");
+  const replacement = replacementText.split("\n");
+
+  const following = note.slice(start + targetText.length).replace(/^\n/, "").split("\n");
+  for (let k = Math.min(following.length, replacement.length - 1); k > 0; k--) {
+    const copied = following.slice(0, k);
+    if (copied.join("").trim() && replacement.slice(-k).join("\n") === copied.join("\n")) {
+      replacement.splice(replacement.length - k);
+      while (replacement.length > 1 && !replacement[replacement.length - 1].trim()) replacement.pop();
+      break;
+    }
+  }
+
+  let head = 0;
+  while (head < target.length - 1 && head < replacement.length - 1 && target[head] === replacement[head]) head++;
+  let tail = 0;
+  while (
+    tail < target.length - head - 1 &&
+    tail < replacement.length - head - 1 &&
+    target[target.length - 1 - tail] === replacement[replacement.length - 1 - tail]
+  ) {
+    tail++;
+  }
+  const narrowed = {
+    targetText: target.slice(head, target.length - tail).join("\n"),
+    replacementText: replacement.slice(head, replacement.length - tail).join("\n"),
+  };
+  const offset = target.slice(0, head).join("\n").length + (head > 0 ? 1 : 0);
+  return narrowed.targetText.trim() && note.indexOf(narrowed.targetText) === start + offset
+    ? narrowed
+    : { targetText, replacementText: replacement.join("\n") };
 }

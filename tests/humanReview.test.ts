@@ -4,7 +4,7 @@ if (typeof (globalThis as { window?: unknown }).window === "undefined") {
   (globalThis as { window?: unknown }).window = globalThis;
 }
 import { buildReviewPrompt } from "../src/core/prompt";
-import { VersoToolExecutor } from "../src/core/tools";
+import { narrowSuggestion, VersoToolExecutor } from "../src/core/tools";
 import type { VaultBridge } from "../src/core/vaultBridge";
 import { selectThreadDecorations } from "../src/editor/inlineDetection";
 import { setLocaleOverrideForTest } from "../src/i18n";
@@ -100,5 +100,38 @@ describe("Restart recovery", () => {
     expect(store.getThreadsForPath(NOTE).some((th) => th.status === "working")).toBe(false);
     const picked = selectThreadDecorations(store.getThreadsForPath(NOTE), `${anchor}\n`, []);
     expect(picked.map((p) => p.kind)).toEqual(["error"]);
+  });
+});
+
+describe("Suggestion range", () => {
+  const note = "# Paper\n\n@找 Lambregts 2021 的 DOI\n\n本文拟直接操纵两个选择下最终自付损失概率的信息。\n\n## 方法\n";
+
+  it("drops unchanged neighbor paragraphs the model wrapped around its answer", () => {
+    expect(
+      narrowSuggestion(
+        note,
+        "@找 Lambregts 2021 的 DOI\n\n本文拟直接操纵两个选择下最终自付损失概率的信息。",
+        "DOI: 10.1007/s11166-021-09364-7\n\n本文拟直接操纵两个选择下最终自付损失概率的信息。",
+      ),
+    ).toEqual({ targetText: "@找 Lambregts 2021 的 DOI", replacementText: "DOI: 10.1007/s11166-021-09364-7" });
+  });
+
+  it("drops a copy of the next paragraph appended to the answer, so Accept cannot duplicate it", () => {
+    expect(
+      narrowSuggestion(
+        note,
+        "@找 Lambregts 2021 的 DOI",
+        "DOI: 10.1007/s11166-021-09364-7\n\n本文拟直接操纵两个选择下最终自付损失概率的信息。",
+      ),
+    ).toEqual({ targetText: "@找 Lambregts 2021 的 DOI", replacementText: "DOI: 10.1007/s11166-021-09364-7" });
+  });
+
+  it("keeps the model's range when the narrowed text would match earlier in the note", () => {
+    // Narrowing "- [ ] todo\nB" to "- [ ] todo" would make Accept rewrite the first checklist item instead.
+    const repeated = "- [ ] todo\nA\n\n- [ ] todo\nB\n";
+    expect(narrowSuggestion(repeated, "- [ ] todo\nB", "- [x] todo\nB")).toEqual({
+      targetText: "- [ ] todo\nB",
+      replacementText: "- [x] todo\nB",
+    });
   });
 });

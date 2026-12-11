@@ -624,6 +624,7 @@ export class BuiltinAgentRunner {
             errOrStatus: reqErr,
             locale: getLocale(),
           }),
+          { cause: reqErr },
         );
       }
 
@@ -692,7 +693,7 @@ export class BuiltinAgentRunner {
       if (rawCalls.length === 0) break;
 
       for (const rc of rawCalls) {
-        let parsedArgs: Record<string, unknown> = {};
+        let parsedArgs: Record<string, unknown>;
         try {
           parsedArgs = JSON.parse(rc.function.arguments || "{}") as Record<string, unknown>;
         } catch {
@@ -735,7 +736,7 @@ export class BuiltinAgentRunner {
 
         // Collapse older verso_read_note snapshots for the same path so the full note is never duplicated in messages[]
         if (toolName === "verso_read_note" && result.ok) {
-          const noteKey = String(parsedArgs.path ?? targetPath);
+          const noteKey = typeof parsedArgs.path === "string" ? parsedArgs.path : targetPath;
           const prevIdx = readNoteMsgIndices.get(noteKey);
           if (prevIdx !== undefined && messages[prevIdx]) {
             messages[prevIdx].content = JSON.stringify({

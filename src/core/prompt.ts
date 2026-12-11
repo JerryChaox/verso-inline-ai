@@ -59,7 +59,7 @@ export function buildReviewPrompt(options: {
 
   const modeHint =
     effectiveMode === "suggestion"
-      ? "Prefer proposing replacements via verso_propose_suggestion so the human can review Accept/Reject, unless the user explicitly asked to embed or edit directly."
+      ? "Prefer proposing replacements via verso_propose_suggestion so the human can review Accept/Reject, unless the user explicitly asked to embed or edit directly. targetText is only the @ directive line, or only the text the user asked to change; never include or repeat surrounding paragraphs."
       : "Apply edits directly with verso_edit_note (replacing the inline @ directive text with the final result) unless the request is risky or ambiguous.";
 
   lines.push(

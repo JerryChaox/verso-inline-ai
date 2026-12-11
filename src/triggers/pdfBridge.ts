@@ -84,12 +84,7 @@ export class VersoPdfBridge {
       const startY = ev.clientY - pageRect.top;
 
       const marqueeEl = pageEl.createDiv({ cls: "verso-pdf-marquee" });
-      marqueeEl.setCssStyles({
-        left: `${startX}px`,
-        top: `${startY}px`,
-        width: "0px",
-        height: "0px",
-      });
+      marqueeEl.setCssStyles({ left: `${startX}px`, top: `${startY}px` });
 
       this.drag = { pageEl, pageNum, pdfFile, startX, startY, marqueeEl };
     });

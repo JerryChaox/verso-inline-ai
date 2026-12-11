@@ -33,22 +33,31 @@ export function createId(prefix: string): string {
 }
 
 const BIN = String.raw`(\S+|"[^"]+")`;
-/** Default Claude templates shipped by earlier versions, newest last. */
-const LEGACY_CLAUDE_TEMPLATES = [
-  // 0.4.1: relied on a user-scope `claude mcp add`
-  new RegExp(String.raw`^${BIN} -p "\{\{prompt\}\}" --allowedTools "mcp__obsidian-verso__\*"$`),
-  // 0.4.2: no Read, so local PDFs and images in the vault were unreadable
-  new RegExp(
-    String.raw`^${BIN} -p "\{\{prompt\}\}" --mcp-config "\{\{mcpConfig\}\}" --strict-mcp-config --tools "WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__\*,WebFetch,WebSearch"$`,
-  ),
+/** Default CLI templates shipped by earlier versions. */
+const LEGACY_CLI_TEMPLATES: Array<{ agent: "claude" | "codex"; pattern: RegExp }> = [
+  // claude 0.4.1: relied on a user-scope `claude mcp add`
+  {
+    agent: "claude",
+    pattern: new RegExp(String.raw`^${BIN} -p "\{\{prompt\}\}" --allowedTools "mcp__obsidian-verso__\*"$`),
+  },
+  // claude 0.4.2 (no Read: vault PDFs unreadable) and 0.4.3–0.4.5 (prompt as an argument breaks cmd.exe)
+  {
+    agent: "claude",
+    pattern: new RegExp(
+      String.raw`^${BIN} -p "\{\{prompt\}\}" --mcp-config "\{\{mcpConfig\}\}" --strict-mcp-config --tools "(Read,)?WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__\*,WebFetch,WebSearch"$`,
+    ),
+  },
+  // codex ≤0.4.5: fails outside Git repos, cannot reach Verso tools, prompt as an argument
+  { agent: "codex", pattern: new RegExp(String.raw`^${BIN} exec "\{\{prompt\}\}"$`) },
 ];
 
-/** Upgrades an untouched default Claude template from an earlier version; custom templates are kept. */
-export function upgradeLegacyClaudeTemplate(template: string): string {
-  for (const legacy of LEGACY_CLAUDE_TEMPLATES) {
-    const m = template.trim().match(legacy);
-    if (m && /claude"?$/.test(m[1])) {
-      return buildCliCommandTemplate("claude", m[1].replace(/^"|"$/g, ""));
+/** Upgrades an untouched default CLI template from an earlier version; custom templates are kept. */
+export function upgradeLegacyCliTemplate(template: string): string {
+  for (const { agent, pattern } of LEGACY_CLI_TEMPLATES) {
+    const m = template.trim().match(pattern);
+    const bin = m?.[1].replace(/^"|"$/g, "");
+    if (bin && new RegExp(`${agent}(\\.(exe|cmd|bat))?$`, "i").test(bin)) {
+      return buildCliCommandTemplate(agent, bin);
     }
   }
   return template;
@@ -80,7 +89,7 @@ export class VersoStore {
     if (this.settings.maxAgentSteps === 12) {
       this.settings.maxAgentSteps = DEFAULT_SETTINGS.maxAgentSteps;
     }
-    this.settings.cliCommandTemplate = upgradeLegacyClaudeTemplate(this.settings.cliCommandTemplate);
+    this.settings.cliCommandTemplate = upgradeLegacyCliTemplate(this.settings.cliCommandTemplate);
     this.threads = Array.isArray(initial?.threads) ? initial.threads : [];
     this.failInterruptedThreads();
     this.suggestions = Array.isArray(initial?.suggestions) ? initial.suggestions : [];
@@ -313,6 +322,7 @@ export class VersoStore {
     targetText: string;
     replacementText: string;
     rationale?: string;
+    expandOriginal?: boolean;
   }): PendingSuggestion {
     const suggestion: PendingSuggestion = {
       id: createId("sug"),
@@ -321,6 +331,7 @@ export class VersoStore {
       targetText: input.targetText,
       replacementText: input.replacementText,
       rationale: input.rationale,
+      expandOriginal: input.expandOriginal,
       status: "pending",
       createdAt: Date.now(),
     };

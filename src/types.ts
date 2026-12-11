@@ -20,6 +20,8 @@ export interface DetectedCliAgent {
   bin: string;
   path: string;
   installed: boolean;
+  /** First line of `--version`; tells apart an old copy picked from PATH (e.g. npm next to a desktop app). */
+  version?: string;
 }
 
 export interface LocalScanResult {
@@ -87,6 +89,8 @@ export interface PendingSuggestion {
   targetText: string;
   replacementText: string;
   rationale?: string;
+  /** Show the replaced original up front: the change rewrites the user's own text, not just the @ line. */
+  expandOriginal?: boolean;
   status: SuggestionStatus;
   createdAt: number;
 }

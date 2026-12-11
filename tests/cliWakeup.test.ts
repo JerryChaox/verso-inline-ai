@@ -11,7 +11,7 @@ import type { VaultBridge } from "../src/core/vaultBridge";
 import { selectThreadDecorations } from "../src/editor/inlineDetection";
 import type { BuiltinAgentRunner } from "../src/engine/builtinRunner";
 import { VersoTaskCoordinator } from "../src/engine/coordinator";
-import { buildCliCommandTemplate } from "../src/engine/localDetector";
+import { buildCliCommandTemplate, findBinaryInPaths } from "../src/engine/localDetector";
 import {
   BoundedOutput,
   buildCliSpawnCommand,
@@ -204,29 +204,134 @@ describe("CLI output helpers and MCP config pinning", () => {
       summarizeCliOutput({
         stdout: "Invalid API key · Please run /login\n",
         stderr: "Warning: no stdin data received in 3s, proceeding without it.\n",
-      }),
+      }).detail,
     ).toBe("Invalid API key · Please run /login");
   });
 
-  it("pins the Verso MCP server into Claude Code runs and upgrades saved legacy templates", () => {
-    const template = buildCliCommandTemplate("claude", "/opt/homebrew/bin/claude");
-    expect(template).toContain('--mcp-config "{{mcpConfig}}" --strict-mcp-config');
-    expect(template).toContain('--tools "Read,WebFetch,WebSearch" --permission-mode dontAsk');
+  it("pins the real failure line of each agent CLI and never leaks Codex's prompt echo", () => {
+    const fixture = (name: string) => {
+      const file = path.join(__dirname, "fixtures", "cli", name);
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    };
+    const summarize = (cli: string, prompt?: string) =>
+      summarizeCliOutput({ stdout: fixture(`${cli}.stdout.txt`), stderr: fixture(`${cli}.stderr.txt`), prompt });
+
+    const codex = summarize("codex", '[verso review] New feedback on the Obsidian note "Private/Thesis.md"');
+    expect(codex.detail).toMatch(
+      /^ERROR: unexpected status 401 Unauthorized: Missing bearer .* · warning: Model metadata for `gpt-6\.2-sol` not found\./,
+    );
+    expect(codex.full).not.toMatch(/Thesis|workdir|OpenAI Codex v|Reconnecting|models cache/);
+
+    expect(summarize("claude").detail).toBe(
+      "There's an issue with the selected model (nonexistent-model-xyz). It may not exist or you may not have access to it. Run --model to pick a different model.",
+    );
+    const gemini = summarize("gemini");
+    expect(gemini.detail).toMatch(/^Gemini CLI is not running in a trusted directory\. .* · Error authenticating: IneligibleTierError/);
+    expect(gemini.full).not.toMatch(/\x1b|^at |reasonCode/m);
+    expect(summarize("agy").detail).toBe(
+      'error: invalid model selection (--model "nonexistent-model-xyz" --effort ""): model nonexistent-model-xyz is not recognized as a known model or custom model in settings',
+    );
+    expect(summarize("pi").detail).toBe('Error: Model "nonexistent-model-xyz" not found. Use --list-models to see available models.');
+  });
+
+  it("pins Verso MCP into Claude Code and Codex runs and upgrades their saved legacy defaults", () => {
+    const claude = buildCliCommandTemplate("claude", "/opt/homebrew/bin/claude");
+    expect(claude).not.toContain("{{prompt}}");
+    expect(claude).toContain('--mcp-config "{{mcpConfig}}" --strict-mcp-config');
+    expect(claude).toContain('--tools "Read,WebFetch,WebSearch" --permission-mode dontAsk');
     // A blanket "Read" approval would let the agent read any file on disk; cwd (the vault) scopes it.
-    expect(template).toContain('--allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"');
-    expect(buildCliSpawnCommand(template, { slug: "s", model: "m", prompt: "p", platform: "darwin" })).toContain(
+    expect(claude).toContain('--allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"');
+    expect(buildCliSpawnCommand(claude, { slug: "s", model: "m", prompt: "p", platform: "darwin" })).toContain(
       '--mcp-config "$VERSO_MCP_CONFIG"',
     );
 
-    const shipped = [
-      '/opt/homebrew/bin/claude -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"', // 0.4.1
-      '/opt/homebrew/bin/claude -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"', // 0.4.2
+    const codex = buildCliCommandTemplate("codex", "/opt/homebrew/bin/codex");
+    expect(codex).not.toContain("{{prompt}}");
+    expect(codex).toMatch(/ exec --skip-git-repo-check .*--sandbox read-only .* -$/);
+    expect(
+      buildCliSpawnCommand(codex, { slug: "s", model: "m", prompt: "p", mcpUrl: "http://127.0.0.1:27126/mcp" }),
+    ).toContain("-c mcp_servers.obsidian-verso.url=http://127.0.0.1:27126/mcp ");
+
+    const winCodex = String.raw`C:\Users\Li Lei\AppData\Roaming\npm\codex.cmd`;
+    const shipped: Array<[string, string]> = [
+      ['/opt/homebrew/bin/claude -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"', claude], // 0.4.1
+      ['/opt/homebrew/bin/claude -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"', claude], // 0.4.2
+      ['/opt/homebrew/bin/claude -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"', claude], // 0.4.3–0.4.5
+      ['/opt/homebrew/bin/codex exec "{{prompt}}"', codex],
+      [`"${winCodex}" exec "{{prompt}}"`, buildCliCommandTemplate("codex", winCodex)],
     ];
-    for (const legacy of shipped) {
-      expect(new VersoStore({ settings: { cliCommandTemplate: legacy } }, async () => {}).settings.cliCommandTemplate).toBe(template);
+    for (const [legacy, upgraded] of shipped) {
+      expect(new VersoStore({ settings: { cliCommandTemplate: legacy } }, async () => {}).settings.cliCommandTemplate).toBe(upgraded);
     }
 
-    const custom = '/opt/homebrew/bin/claude -p "{{prompt}}" --model opus';
-    expect(new VersoStore({ settings: { cliCommandTemplate: custom } }, async () => {}).settings.cliCommandTemplate).toBe(custom);
+    for (const custom of [
+      '/opt/homebrew/bin/claude -p "{{prompt}}" --model opus',
+      '/opt/homebrew/bin/codex exec --model o3 "{{prompt}}"',
+      '/usr/local/bin/my-codex-wrapper exec "{{prompt}}"',
+    ]) {
+      expect(new VersoStore({ settings: { cliCommandTemplate: custom } }, async () => {}).settings.cliCommandTemplate).toBe(custom);
+    }
+  });
+
+  it("keeps Windows command lines inside cmd.exe quoting: config file path, flattened prompt, length cap", () => {
+    const claude = buildCliCommandTemplate("claude", String.raw`C:\Program Files\nodejs\claude.cmd`);
+    const configPath = String.raw`C:\Users\李雷\AppData\Local\Temp\verso-mcp-ab12cd34-x.json`;
+    const cmd = buildCliSpawnCommand(claude, { slug: "s", model: "m", prompt: "p", mcpConfigPath: configPath, platform: "win32" });
+    expect(cmd.startsWith(String.raw`"C:\Program Files\nodejs\claude.cmd" -p --mcp-config "`)).toBe(true);
+    expect(cmd).toContain(`--mcp-config "${configPath}"`);
+    expect(cmd).not.toContain("$VERSO");
+
+    const prompt = 'Fix "A & B" | 100% done\n```verso-map\nC:\\notes\\';
+    expect(buildCliSpawnCommand('gemini -p "{{prompt}}"', { slug: "s", model: "m", prompt, platform: "win32" })).toBe(
+      'gemini -p "Fix \'A & B\' | 100％ done ```verso-map C:\\notes"',
+    );
+    expect(() =>
+      buildCliSpawnCommand('gemini -p "{{prompt}}"', { slug: "s", model: "m", prompt: "x".repeat(9000), platform: "win32" }),
+    ).toThrow(/stdin/);
+  });
+
+  it("prefers the .cmd shim npm installs on Windows over its extensionless sh script", () => {
+    const realPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const files = new Set(["npm/codex", "npm/codex.cmd", "npm/codex.ps1", "git-bash/claude"]);
+      const exists = (p: string) => files.has(p.replace(/\\/g, "/"));
+      expect(findBinaryInPaths("codex", ["npm"], exists)).toBe(path.join("npm", "codex.cmd"));
+      expect(findBinaryInPaths("claude", ["git-bash"], exists)).toBeNull();
+    } finally {
+      Object.defineProperty(process, "platform", { value: realPlatform });
+    }
+  });
+});
+
+describe("Codex failure summary", () => {
+  it("shows the tail error, not the startup banner or the echoed prompt, in the pill", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verso-codex-"));
+    const fakeCodex = path.join(dir, "codex.js");
+    // Shape copied from a real codex 0.147 run: benign cache error, banner, prompt echo, then the cause.
+    fs.writeFileSync(
+      fakeCodex,
+      `let p = "";
+process.stdin.on("data", (d) => (p += d)).on("end", () => {
+  const apiError = JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account." } });
+  process.stderr.write([
+    "2026-12-10T12:08:22.567848Z ERROR codex_models_manager::manager: failed to load models cache: missing field \`supports_parallel_tool_calls\` at line 140 column 5",
+    "OpenAI Codex v0.147.0", "--------", "workdir: C:/Users/me/vault", "model: gpt-6.2-sol", "provider: openai",
+    "approval: never", "sandbox: read-only", "reasoning effort: medium", "reasoning summaries: none",
+    "session id: 01a26397-1c89-79d0-a409-1161951eaac6", "--------", "user", p,
+    "warning: Model metadata for \`gpt-6.2-sol\` not found.", "hook: SessionStart", "hook: SessionStart Completed",
+    "ERROR: " + apiError, "ERROR: " + apiError, "",
+  ].join("\\n"));
+  process.exit(1);
+});`,
+    );
+    const { store, submit } = setup({ cliCommandTemplate: `node "${fakeCodex}" exec -` });
+    const thread = await submit();
+    await waitUntilSettled(store, thread.id);
+
+    expect(store.getThread(thread.id)!.lastError).toBe(
+      "ERROR: The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account. · warning: Model metadata for `gpt-6.2-sol` not found.",
+    );
+    fs.rmSync(dir, { recursive: true });
   });
 });

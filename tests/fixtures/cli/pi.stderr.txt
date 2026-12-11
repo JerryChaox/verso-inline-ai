@@ -1,0 +1,1 @@
+Error: Model "nonexistent-model-xyz" not found. Use --list-models to see available models.

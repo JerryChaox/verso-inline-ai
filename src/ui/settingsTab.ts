@@ -447,7 +447,7 @@ export class VersoSettingTab extends PluginSettingTab {
     left.createSpan({ cls: "verso-local-name", text: agent.name });
     left.createSpan({
       cls: "verso-local-meta",
-      text: agent.installed ? agent.path : agent.bin,
+      text: agent.installed ? [agent.version, agent.path].filter(Boolean).join(" · ") : agent.bin,
     });
 
     const right = row.createDiv({ cls: "verso-local-row-right" });

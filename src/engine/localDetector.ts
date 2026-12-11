@@ -63,6 +63,8 @@ export function buildEnrichedPath(basePath = process.env.PATH ?? ""): string {
     const localAppData = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
     candidates.push(
       path.join(appData, "npm"),
+      // Claude Code's native installer, uv and pipx
+      path.join(home, ".local", "bin"),
       path.join(localAppData, "Volta", "bin"),
       path.join(home, ".bun", "bin"),
       path.join(home, ".cargo", "bin"),
@@ -110,7 +112,8 @@ export function findBinaryInPaths(
   searchDirs: string[],
   existsExecutable: (filePath: string) => boolean = defaultIsExecutable,
 ): string | null {
-  const exts = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
+  // npm also drops an extensionless sh script and a .ps1 next to the .cmd shim; cmd.exe can run neither.
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ".bat"] : [""];
   for (const dir of searchDirs) {
     for (const ext of exts) {
       const fullPath = path.join(dir, `${binName}${ext}`);
@@ -142,7 +145,7 @@ function defaultHttpProbe(url: string): Promise<HttpProbeResponse | null> {
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
         res.on("end", () => {
           const text = Buffer.concat(chunks).toString("utf8");
-          let parsed: unknown = null;
+          let parsed: unknown;
           try {
             parsed = JSON.parse(text);
           } catch {
@@ -252,7 +255,14 @@ export async function scanLocalAiEnvironment(options?: {
     probeOllama(options?.ollamaBaseUrl || "http://127.0.0.1:11434", probeFn),
     probeLmStudio(options?.lmStudioBaseUrl || "http://127.0.0.1:1234", probeFn),
   ]);
-  const cliAgents = detectLocalCliAgents();
+  const cliAgents = await Promise.all(
+    detectLocalCliAgents().map(async (agent) => {
+      if (!agent.installed) return agent;
+      const res = await runExecFile(agent.path, ["--version"], 5000);
+      const version = res.ok ? firstLine(res.stdout || res.stderr) : "";
+      return version ? { ...agent, version } : agent;
+    }),
+  );
   return {
     scannedAt: Date.now(),
     httpServices: [ollama, lmstudio],
@@ -264,7 +274,7 @@ export function buildCliCommandTemplate(
   agentId: DetectedCliAgent["id"],
   binPath: string,
 ): string {
-  const quotedBin = binPath.includes(" ") ? `"${binPath}"` : binPath;
+  const quotedBin = /[\s&()^%!,;=]/.test(binPath) ? `"${binPath}"` : binPath;
   switch (agentId) {
     case "agy":
       return `${quotedBin} -p "{{prompt}}" --dangerously-skip-permissions`;
@@ -274,9 +284,13 @@ export function buildCliCommandTemplate(
       // bypassPermissions) and could Bash/Edit the vault around revision locks and human review.
       // Read is deliberately NOT in --allowedTools: dontAsk already allows reads inside the cwd
       // (the vault), while a blanket "Read" approval would also allow reading any file on disk.
-      return `${quotedBin} -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"`;
+      // The prompt arrives on stdin: cmd.exe cannot carry it as an argument safely.
+      return `${quotedBin} -p --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"`;
     case "codex":
-      return `${quotedBin} exec "{{prompt}}"`;
+      // Vaults are rarely Git repos; read-only overrides a user-wide full-access sandbox so edits go through
+      // Verso review; the Verso server is injected per run (auth header from env only when a token is set)
+      // and its tools pre-approved, since `exec` cannot answer approval prompts. `-` reads the prompt from stdin.
+      return `${quotedBin} exec --skip-git-repo-check --ephemeral --sandbox read-only -c mcp_servers.obsidian-verso.url={{mcpUrl}} -c mcp_servers.obsidian-verso.env_http_headers.Authorization=VERSO_MCP_AUTHORIZATION -c mcp_servers.obsidian-verso.default_tools_approval_mode=approve -`;
     case "gemini":
       return `${quotedBin} -p "{{prompt}}"`;
     case "pi":
@@ -334,7 +348,11 @@ function runExecFile(
       ...process.env,
       PATH: buildEnrichedPath(process.env.PATH),
     };
-    execFile(binPath, args, { env, timeout: timeoutMs }, (err, stdout, stderr) => {
+    // Node refuses to run .cmd/.bat shims (how npm installs CLIs on Windows) without a shell.
+    const viaShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(binPath);
+    const file = viaShell ? quoteForCmd(binPath) : binPath;
+    const argv = viaShell ? args.map(quoteForCmd) : args;
+    execFile(file, argv, { env, timeout: timeoutMs, shell: viaShell, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
         const errCode = typeof (err as { code?: unknown }).code === "number"
           ? ((err as { code: number }).code)
@@ -355,6 +373,11 @@ function runExecFile(
       });
     });
   });
+}
+
+/** Quotes a cmd.exe argument; only for our own values (paths, URLs, tokens), never free text. */
+function quoteForCmd(arg: string): string {
+  return /[\s&|<>^()]/.test(arg) ? `"${arg}"` : arg;
 }
 
 export async function registerLocalCliMcp(
@@ -384,6 +407,10 @@ export async function registerLocalCliMcp(
     commandTemplate,
     detail: (res.stderr || res.stdout || "Registration exited non-zero").slice(0, 180),
   };
+}
+
+function firstLine(text: string): string {
+  return text.split(/\r?\n/)[0].trim().slice(0, 40);
 }
 
 export async function testLocalLlmConnection(
@@ -436,10 +463,9 @@ export async function testLocalCliConnection(
       detail: ver.stderr || `${agent.bin} --version failed`,
     };
   }
-  const firstLine = (ver.stdout || ver.stderr || agent.bin).split(/\r?\n/)[0].trim().slice(0, 40);
   return {
     ok: true,
     latencyMs,
-    detail: firstLine || agent.bin,
+    detail: firstLine(ver.stdout || ver.stderr) || agent.bin,
   };
 }

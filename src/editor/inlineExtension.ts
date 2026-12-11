@@ -317,9 +317,7 @@ class SuggestionDiffWidget extends WidgetType {
     const sourceBody = sourceWrap.createDiv({ cls: "verso-diff-source-body markdown-rendered" });
     let sourceRendered = false;
 
-    sourceToggle.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
+    const toggleSource = () => {
       const expanded = sourceWrap.classList.toggle("is-expanded");
       chevron.textContent = expanded ? "▾" : "▸";
       if (expanded && !sourceRendered && this.renderComp) {
@@ -332,7 +330,13 @@ class SuggestionDiffWidget extends WidgetType {
           this.renderComp,
         );
       }
+    };
+    sourceToggle.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleSource();
     });
+    if (this.suggestion.expandOriginal) toggleSource();
 
     // 3. Proposed / New content section — richly rendered by default with emerald left gutter bar
     const proposedWrap = wrap.createDiv({ cls: "verso-diff-section verso-diff-proposed-wrap" });
