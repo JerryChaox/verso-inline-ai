@@ -495,7 +495,7 @@ export default class ObsidianVersoPlugin extends Plugin {
       const copied = t("noticeTrialTokenCopied", { runs: s.cachedRunsRemaining ?? "?" });
       navigator.clipboard.writeText(s.cloudToken.trim()).then(
         () => new Notice(copied),
-        () => undefined,
+        () => new Notice(t("noticeTrialTokenCopyFailed")),
       );
     }
     this.store.updateSettings({

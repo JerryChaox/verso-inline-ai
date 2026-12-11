@@ -41,19 +41,39 @@ const REPEATABLE_LOOKUPS: ReadonlySet<string> = new Set([
 
 export const DUPLICATE_CALL_NOTE = "duplicate call, result unchanged";
 
+/** Serializes args with object keys sorted, so `{url, maxChars}` and `{maxChars, url}` are one call. */
+function stableKey(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v,
+  );
+}
+
+/** A failed lookup is retried once (a timeout or 5xx may pass); the same failure twice is final for the run. */
+const FAILURES_BEFORE_CACHING = 2;
+
 /**
- * Answers an identical repeat of an external lookup within one run from the first call instead of
+ * Answers an identical repeat of an external lookup within one run from an earlier call instead of
  * spending another request, and tells the model so: a model retrying the same fetch stops looping.
  */
 export class RepeatedCallGuard {
   private calls = new Map<string, Promise<ToolCallResult>>();
+  private failures = new Map<string, number>();
 
   run(name: string, args: Record<string, unknown>, execute: () => Promise<ToolCallResult>): Promise<ToolCallResult> {
     if (!REPEATABLE_LOOKUPS.has(name)) return execute();
-    const key = `${name}\u0000${JSON.stringify(args)}`;
-    const first = this.calls.get(key);
-    if (first) return first.then((result) => ({ ...result, note: DUPLICATE_CALL_NOTE }));
-    const pending = execute();
+    const key = `${name}\u0000${stableKey(args)}`;
+    const earlier = this.calls.get(key);
+    if (earlier) return earlier.then((result) => ({ ...result, note: DUPLICATE_CALL_NOTE }));
+    const pending = execute().then((result) => {
+      if (!result.ok) {
+        const failures = (this.failures.get(key) ?? 0) + 1;
+        this.failures.set(key, failures);
+        if (failures < FAILURES_BEFORE_CACHING) this.calls.delete(key);
+      }
+      return result;
+    });
     this.calls.set(key, pending);
     return pending;
   }

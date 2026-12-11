@@ -48,6 +48,34 @@ function detectPlatformOs(): string {
   return "desktop";
 }
 
+/** Requests whose last step (recording a style rule, drawing a map or artifact) comes after the edit. */
+const MULTI_STEP_INTENT = /style|preference|风格|偏好|map|diagram|artifact|导图/i;
+
+/**
+ * Whether a successful write replaced this thread's own `@` line in its own note, so nothing of the
+ * request is left on the page. A write elsewhere (moving text to another note) or a first partial edit
+ * leaves the directive in place, and the model still has steps to take.
+ */
+function consumesDirective(call: NormalizedToolCall, thread: CommentThread): boolean {
+  const { path, anchorText } = thread.target;
+  if (!anchorText || call.args.path !== path) return false;
+  const replaces = (target: unknown, replacement: unknown) =>
+    typeof target === "string" &&
+    target.includes(anchorText) &&
+    !(typeof replacement === "string" && replacement.includes(anchorText));
+  if (call.name === "verso_propose_suggestion") {
+    return call.args.commentId === thread.id || replaces(call.args.targetText, call.args.replacementText);
+  }
+  if (call.name === "verso_edit_note" && Array.isArray(call.args.edits)) {
+    return call.args.edits.some((edit) => {
+      if (!edit || typeof edit !== "object") return false;
+      const op = edit as { mode?: unknown; targetText?: unknown; replacementText?: unknown };
+      return (op.mode ?? "replace") === "replace" && replaces(op.targetText, op.replacementText);
+    });
+  }
+  return false;
+}
+
 class CloudQuotaExhaustedError extends Error {
   constructor(public readonly plan: string) {
     super("quota_exhausted");
@@ -455,7 +483,7 @@ export class BuiltinAgentRunner {
   }
 
   /**
-   * A lone inline @ run is done once its diff or edit is in the note: post the rationale as the reply
+   * A lone inline @ run is done once a write consumes its own directive: post the rationale as the reply
    * here instead of spending two more model turns on verso_reply_comment and a closing message.
    * Returns the reply, or null to keep the loop going.
    */
@@ -464,11 +492,11 @@ export class BuiltinAgentRunner {
     calls: NormalizedToolCall[],
     results: ToolCallResult[],
   ): string | null {
-    if (!threadId) return null;
-    const landed = calls.find(
-      (call, i) =>
-        results[i].ok && (call.name === "verso_propose_suggestion" || call.name === "verso_edit_note"),
-    );
+    const thread = threadId ? this.store.getThread(threadId) : undefined;
+    if (!thread) return null;
+    const instruction = [...thread.messages].reverse().find((m) => m.author === "human")?.text ?? "";
+    if (MULTI_STEP_INTENT.test(instruction)) return null;
+    const landed = calls.find((call, i) => results[i].ok && consumesDirective(call, thread));
     if (!landed) return null;
     const rationale =
       landed.name === "verso_propose_suggestion" && typeof landed.args.rationale === "string"
@@ -477,7 +505,7 @@ export class BuiltinAgentRunner {
     const reply =
       rationale || t(landed.name === "verso_propose_suggestion" ? "replySuggestionReady" : "replyEditApplied");
     // The model may already have replied, in this turn or an earlier one.
-    if (this.store.getThread(threadId)?.status === "working") this.store.appendAiReply(threadId, reply, true);
+    if (thread.status === "working") this.store.appendAiReply(thread.id, reply, true);
     return reply;
   }
 

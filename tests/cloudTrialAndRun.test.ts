@@ -235,25 +235,105 @@ describe("Inline @ runs end at the diff", () => {
   });
 });
 
+describe("Inline @ runs keep going until the directive itself is consumed", () => {
+  const A = "Notes/a.md";
+  const B = "Notes/b.md";
+
+  function runOn(files: Map<string, string>, anchor: string, instruction: string) {
+    const store = cloudStore({ cloudToken: "vs_live", defaultWriteMode: "direct" });
+    const thread = store.createThread({ kind: "markdown", path: A, anchorText: anchor }, instruction);
+    const runner = new BuiltinAgentRunner(store, new VersoToolExecutor(store, noteVault(files)));
+    return { store, thread, run: () => runner.runForTarget(A, thread) };
+  }
+
+  it("a move to another note does not end the run when the text lands in the other note", async () => {
+    const anchor = "@ move Para X to b.md";
+    const files = new Map([[A, `Para X\n${anchor}\n`], [B, "Intro\n"]]);
+    const { store, thread, run } = runOn(files, anchor, "move Para X to b.md");
+    const bodies = scriptChat([
+      () => [toolCall("ra", "verso_read_note", { path: A }), toolCall("rb", "verso_read_note", { path: B })],
+      () => [toolCall("w1", "verso_edit_note", { path: B, edits: [{ mode: "append", replacementText: "Para X\n" }] })],
+      () => [toolCall("w2", "verso_edit_note", { path: A, edits: [{ mode: "replace", targetText: `Para X\n${anchor}\n`, replacementText: "" }] })],
+    ]);
+
+    await run();
+
+    expect(bodies).toHaveLength(3);
+    expect(files.get(A)).toBe("");
+    expect(files.get(B)).toContain("Para X");
+    expect(store.getThread(thread.id)!.status).toBe("resolved");
+  });
+
+  it("a first edit that leaves the @ line in place does not end the run", async () => {
+    const anchor = "@ shorten the first sentence";
+    const files = new Map([[A, `The first sentence is far too long.\n${anchor}\n`]]);
+    const { run } = runOn(files, anchor, "shorten the first sentence");
+    const bodies = scriptChat([
+      () => [toolCall("r", "verso_read_note", { path: A })],
+      () => [toolCall("w1", "verso_edit_note", { path: A, edits: [{ targetText: "The first sentence is far too long.", replacementText: "Too long." }] })],
+      () => [toolCall("w2", "verso_edit_note", { path: A, edits: [{ targetText: `${anchor}\n`, replacementText: "" }] })],
+    ]);
+
+    await run();
+
+    expect(bodies).toHaveLength(3);
+    expect(files.get(A)).toBe("Too long.\n");
+  });
+
+  it("a style request still records the style rule after its edit", async () => {
+    const anchor = "@ use shorter sentences, remember this style";
+    const files = new Map([[A, `One long sentence.\n${anchor}\n`]]);
+    const { store, run } = runOn(files, anchor, "use shorter sentences, remember this style");
+    const bodies = scriptChat([
+      () => [toolCall("w", "verso_edit_note", { path: A, edits: [{ targetText: `One long sentence.\n${anchor}\n`, replacementText: "Short one.\n" }] })],
+      () => [toolCall("s", "verso_record_style", { rule: "Prefer short sentences." })],
+    ]);
+
+    await run();
+
+    expect(bodies).toHaveLength(3);
+    expect(files.get(store.settings.styleNotePath)).toContain("Prefer short sentences.");
+  });
+});
+
 describe("Identical repeated lookups", () => {
-  it("answers a repeat of the same external lookup from the first call, even within one parallel turn", async () => {
+  it("answers a repeat of a successful lookup from the first call, even within one parallel turn or in another key order", async () => {
     const guard = new RepeatedCallGuard();
     let calls = 0;
-    const execute = async (): Promise<ToolCallResult> => {
-      calls++;
-      return { ok: false, error: "blocked" };
-    };
-    const args = { url: "https://example.com/a" };
-    const [a, b] = await Promise.all([guard.run("web_fetch", args, execute), guard.run("web_fetch", { ...args }, execute)]);
-    const c = await guard.run("web_fetch", args, execute);
+    const execute = async (): Promise<ToolCallResult> => ({ ok: true, data: ++calls });
+    const [a, b] = await Promise.all([
+      guard.run("web_fetch", { url: "https://example.com/a", maxChars: 4000 }, execute),
+      guard.run("web_fetch", { url: "https://example.com/a", maxChars: 4000 }, execute),
+    ]);
+    const reordered = await guard.run("web_fetch", { maxChars: 4000, url: "https://example.com/a" }, execute);
 
     expect(calls).toBe(1);
-    expect(a).toEqual({ ok: false, error: "blocked" });
-    expect(b).toEqual({ ok: false, error: "blocked", note: DUPLICATE_CALL_NOTE });
-    expect(c.note).toBe(DUPLICATE_CALL_NOTE);
+    expect(a).toEqual({ ok: true, data: 1 });
+    expect(b).toEqual({ ok: true, data: 1, note: DUPLICATE_CALL_NOTE });
+    expect(reordered).toEqual({ ok: true, data: 1, note: DUPLICATE_CALL_NOTE });
 
-    await guard.run("web_fetch", { url: "https://example.com/b" }, execute);
+    await guard.run("web_fetch", { url: "https://example.com/a", maxChars: 8000 }, execute);
     expect(calls).toBe(2);
+  });
+
+  it("retries a failed lookup once, then answers the same failure from the cache", async () => {
+    const guard = new RepeatedCallGuard();
+    let calls = 0;
+    const execute = async (): Promise<ToolCallResult> => ({ ok: false, error: `timeout #${++calls}` });
+    const args = { query: "scaling laws" };
+
+    expect(await guard.run("web_search", args, execute)).toEqual({ ok: false, error: "timeout #1" });
+    expect(await guard.run("web_search", args, execute)).toEqual({ ok: false, error: "timeout #2" });
+    expect(await guard.run("web_search", args, execute)).toEqual({ ok: false, error: "timeout #2", note: DUPLICATE_CALL_NOTE });
+    expect(calls).toBe(2);
+
+    // A transient failure that passes on the retry is cached as the success.
+    let flaky = 0;
+    const recovers = async (): Promise<ToolCallResult> => (++flaky === 1 ? { ok: false, error: "503" } : { ok: true, data: "page" });
+    await guard.run("web_fetch", { url: "u" }, recovers);
+    expect(await guard.run("web_fetch", { url: "u" }, recovers)).toEqual({ ok: true, data: "page" });
+    expect(await guard.run("web_fetch", { url: "u" }, recovers)).toEqual({ ok: true, data: "page", note: DUPLICATE_CALL_NOTE });
+    expect(flaky).toBe(2);
   });
 
   it("re-runs vault reads, whose answer can change after an edit in the same run", async () => {
