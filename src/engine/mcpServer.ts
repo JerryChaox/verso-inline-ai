@@ -595,12 +595,22 @@ const CODEX_EXEC = /^(\s*(?:"[^"]*"|\S+))(\s+exec)(?=\s|$)/;
 /** Characters that mean the same to /bin/sh and cmd.exe unquoted (no `%`, `&`, `$`, quotes or spaces). */
 const SHELL_SAFE_URL = /^https?:\/\/[A-Za-z0-9._:[\]-]+(\/[A-Za-z0-9._~/-]*)?$/;
 
-const ALLOWED_TOOLS = /(--allowedTools\s+)(["'])([^"']*)\2/;
+/** `--allowedTools` or `--allowed-tools`, then a space or `=`, then a quoted list or an unquoted one. */
+const ALLOWED_TOOLS = /(--(?:allowedTools|allowed-tools)(?:\s+|=))(?:(["'])([^"']*)\2|([^\s"'-][^\s"']*))/;
 
-/** Pre-approves Verso Cloud's tools in a Claude template whose `--allowedTools` predates them (a customized one). */
+/**
+ * Pre-approves Verso Cloud's tools in a Claude template whose `--allowedTools` predates them (a customized one).
+ * An unquoted list comes back double-quoted, so `*` cannot glob under /bin/sh (cmd.exe takes it too).
+ */
 export function withClaudeCloudTools(template: string): string {
-  return template.replace(ALLOWED_TOOLS, (all: string, flag: string, quote: string, list: string) =>
-    list.includes("mcp__verso-cloud__") ? all : `${flag}${quote}${list ? `${list},` : ""}mcp__verso-cloud__*${quote}`,
+  return template.replace(
+    ALLOWED_TOOLS,
+    (all: string, flag: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+      const list = quoted ?? bare ?? "";
+      if (list.includes("mcp__verso-cloud__")) return all;
+      const q = quote ?? '"';
+      return `${flag}${q}${list ? `${list},` : ""}mcp__verso-cloud__*${q}`;
+    },
   );
 }
 

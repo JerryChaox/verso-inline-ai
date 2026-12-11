@@ -504,6 +504,17 @@ describe("Verso Cloud research MCP for local CLIs (opt-in)", () => {
     expect(off.output).not.toContain("mcp__verso-cloud__");
   });
 
+  it.each([
+    ["unquoted", "claude -p --allowedTools mcp__obsidian-verso__* x", 'claude -p --allowedTools "mcp__obsidian-verso__*,mcp__verso-cloud__*" x'],
+    ["--allowed-tools alias", `claude --allowed-tools "Read,Edit" -p`, `claude --allowed-tools "Read,Edit,mcp__verso-cloud__*" -p`],
+    ["= form", "claude --allowedTools=mcp__obsidian-verso__* -p", 'claude --allowedTools="mcp__obsidian-verso__*,mcp__verso-cloud__*" -p'],
+    ["single-quoted", "claude --allowedTools 'Read' -p", "claude --allowedTools 'Read,mcp__verso-cloud__*' -p"],
+    ["already present", `claude --allowedTools "mcp__verso-cloud__*" -p`, `claude --allowedTools "mcp__verso-cloud__*" -p`],
+    ["none present", "claude -p --model sonnet", "claude -p --model sonnet"],
+  ])("pre-approves Verso Cloud tools in a %s --allowedTools list", (_case, template, expected) => {
+    expect(withClaudeCloudTools(template)).toBe(expected);
+  });
+
   it("only mounts where the run can use it, and builds the URL with the URL parser", () => {
     const base = { attachCloudResearchMcp: true, cloudToken: "vs_live", wakeupMode: "cli" as const };
     const settings = (over: Partial<VersoSettings>) =>

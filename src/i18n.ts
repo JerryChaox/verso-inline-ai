@@ -1,3 +1,5 @@
+import { getLanguage, moment, requireApiVersion } from "obsidian";
+
 export type VersoLocale = "en" | "zh";
 
 let localeOverride: VersoLocale | null = null;
@@ -6,28 +8,20 @@ export function setLocaleOverrideForTest(locale: VersoLocale | null): void {
   localeOverride = locale;
 }
 
+/** getLanguage() exists from Obsidian 1.8.7; older apps set moment's locale to the app language. */
+function appLanguage(): string {
+  if (requireApiVersion("1.8.7")) return getLanguage();
+  return moment.locale() || navigator.language || "en";
+}
+
 export function getLocale(): VersoLocale {
   if (localeOverride) return localeOverride;
   try {
-    if (typeof window !== "undefined") {
-      const stored = window.localStorage?.getItem("language");
-      if (stored) {
-        return stored.toLowerCase().startsWith("zh") ? "zh" : "en";
-      }
-      const momentLocale = (
-        window as unknown as { moment?: { locale?: () => string } }
-      ).moment?.locale?.();
-      if (momentLocale) {
-        return momentLocale.toLowerCase().startsWith("zh") ? "zh" : "en";
-      }
-      if (typeof navigator !== "undefined" && navigator.language) {
-        return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
-      }
-    }
+    return appLanguage().toLowerCase().startsWith("zh") ? "zh" : "en";
   } catch {
     // Fallback to English in headless or test environments.
+    return "en";
   }
-  return "en";
 }
 
 export function isZhLocale(): boolean {
@@ -53,7 +47,6 @@ const MESSAGES = {
     btnActivate: "Activate",
     btnRefresh: "Refresh",
     btnUseCloud: "Use Verso Cloud",
-    btnActivateInBrowser: "Activate in browser ↗",
     cloudReplaceToken: "Replace token",
     externalMcpName: "Use Research MCP in other agents",
     externalMcpDesc: "Academic search, deep web reading and scanned-PDF parsing in Claude Code, Codex or any MCP client. Each tool call uses 1 Verso Cloud run.",
@@ -71,6 +64,20 @@ const MESSAGES = {
     modelName: "Model",
     modelDesc: "Choose which model handles your @ requests.",
     noticeTrialActivated: "✓ 50 free Verso Cloud runs activated.",
+    btnStartTrial: "Start 50 free runs",
+    btnPlans: "Plans ↗",
+    cloudTrialSignedOutDesc: "Your free trial is still on the server. Paste its Verso Cloud token below to continue, or pick a plan.",
+    noticeTrialReady: "✓ 50 free runs ready: in any note type @ + your instruction, then press Enter.",
+    noticeTrialIpLimit: "Too many free trials were started from this network today. Try again tomorrow, or use Local AI (Claude Code, Codex or Ollama) for free in settings.",
+    noticeTrialPaused: "New Verso Cloud free trials are paused for today. Try again tomorrow, or use Local AI (Claude Code, Codex or Ollama) for free in settings.",
+    noticeTrialNetwork: "Couldn't reach Verso Cloud to start your free trial. Check your connection or use Local AI.",
+    noticeTrialFailed: "Verso Cloud couldn't start your free trial (HTTP {status}). Try again later or use Local AI.",
+    noticePasteTrialToken: "Paste your Verso Cloud token to continue.",
+    noticeTrialTokenCopied: "Trial token copied; paste it back anytime to keep your {runs} runs.",
+    noticeOnboarding: "Verso Inline is ready. In any note, type @ + an instruction and press Enter. Uses 50 free cloud runs, or your own Claude Code / Codex / Ollama → ",
+    noticeOnboardingLink: "Settings",
+    replySuggestionReady: "Suggestion ready: accept or reject it in the note.",
+    replyEditApplied: "Done: the edit is applied.",
     statusCloudRuns: "✦ Verso Cloud · {runs} left",
     statusCloudTrialReady: "✦ Verso Cloud · 50 free",
     quotaTrialTitle: "You've used all 50 free runs",
@@ -293,7 +300,6 @@ const MESSAGES = {
     btnActivate: "激活",
     btnRefresh: "刷新",
     btnUseCloud: "使用云端",
-    btnActivateInBrowser: "去浏览器激活 ↗",
     cloudReplaceToken: "更换 Token",
     externalMcpName: "在外部 Agent 使用 Research MCP",
     externalMcpDesc: "在 Claude Code、Codex 或任意 MCP 客户端里使用学术检索、网页深抓与扫描 PDF 解析，每次工具调用消耗 1 次 Verso Cloud 额度。",
@@ -311,6 +317,20 @@ const MESSAGES = {
     modelName: "默认模型",
     modelDesc: "选择处理 @ 指令的默认模型。",
     noticeTrialActivated: "✓ 已自动领取 50 次免费试用额度。",
+    btnStartTrial: "免费领取 50 次",
+    btnPlans: "套餐 ↗",
+    cloudTrialSignedOutDesc: "你的免费试用仍保留在服务器上。在下方粘贴云端激活码即可继续，或选择套餐。",
+    noticeTrialReady: "✓ 50 次免费额度已就绪：在任意笔记输入 @ 加指令，然后按回车。",
+    noticeTrialIpLimit: "今天这个网络领取免费试用的次数太多了。请明天再试，或在设置里免费使用本机 AI（Claude Code、Codex 或 Ollama）。",
+    noticeTrialPaused: "今天的云端免费试用名额已暂停发放。请明天再试，或在设置里免费使用本机 AI（Claude Code、Codex 或 Ollama）。",
+    noticeTrialNetwork: "无法连接 Verso Cloud 领取免费试用。请检查网络，或改用本机 AI。",
+    noticeTrialFailed: "Verso Cloud 暂时无法开通免费试用（HTTP {status}）。请稍后再试，或改用本机 AI。",
+    noticePasteTrialToken: "粘贴你的云端激活码即可继续使用。",
+    noticeTrialTokenCopied: "试用激活码已复制；随时粘贴回来，剩余 {runs} 次额度仍然有效。",
+    noticeOnboarding: "Verso Inline 已就绪。在任意笔记输入 @ 加指令并按回车。可用 50 次免费云端额度，或你自己的 Claude Code / Codex / Ollama → ",
+    noticeOnboardingLink: "设置",
+    replySuggestionReady: "修改建议已就绪：请在笔记中接受或拒绝。",
+    replyEditApplied: "已完成修改。",
     statusCloudRuns: "✦ Verso Cloud · 剩 {runs} 次",
     statusCloudTrialReady: "✦ Verso Cloud · 50 次试用",
     quotaTrialTitle: "50 次免费试用已用完",

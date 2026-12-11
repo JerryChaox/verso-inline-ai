@@ -30,6 +30,35 @@ export async function runToolCalls<C extends { name: string }>(
   return results;
 }
 
+/** External lookups whose answer cannot change within one run; vault reads can, after an edit. */
+const REPEATABLE_LOOKUPS: ReadonlySet<string> = new Set([
+  "academic_search",
+  "arxiv_search",
+  "web_search",
+  "web_fetch",
+  "pdf_vision",
+]);
+
+export const DUPLICATE_CALL_NOTE = "duplicate call, result unchanged";
+
+/**
+ * Answers an identical repeat of an external lookup within one run from the first call instead of
+ * spending another request, and tells the model so: a model retrying the same fetch stops looping.
+ */
+export class RepeatedCallGuard {
+  private calls = new Map<string, Promise<ToolCallResult>>();
+
+  run(name: string, args: Record<string, unknown>, execute: () => Promise<ToolCallResult>): Promise<ToolCallResult> {
+    if (!REPEATABLE_LOOKUPS.has(name)) return execute();
+    const key = `${name}\u0000${JSON.stringify(args)}`;
+    const first = this.calls.get(key);
+    if (first) return first.then((result) => ({ ...result, note: DUPLICATE_CALL_NOTE }));
+    const pending = execute();
+    this.calls.set(key, pending);
+    return pending;
+  }
+}
+
 const FOLDABLE_TOOLS = new Set(["web_fetch", "verso_read_file_context"]);
 export const FOLD_THRESHOLD_CHARS = 2_500;
 /** Newest large results kept whole: the page being read plus the one before it. */

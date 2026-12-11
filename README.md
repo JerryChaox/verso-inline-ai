@@ -29,14 +29,14 @@
 
 Verso Inline is **Optional Payment**. Everything above is free with Local AI or your own API key. **Verso Cloud** is an optional zero-setup engine for when you don't want to install a local CLI or manage an API key:
 
-- **Starter Trial (free, 50 `@` runs)**: No account or card. Claimed only when you run your first `@` in Verso Cloud mode.
+- **Starter Trial (free, 50 `@` runs)**: No account or card. Claimed only when you run your first `@` in Verso Cloud mode or click **Start 50 free runs** in Settings → Verso Cloud.
 - **Credit Pack ($5 one-time)**: 1,000 `@` runs that never expire.
-- **Pro ($12/month)**: 3,500 `@` runs per month, 1-click `obsidian://verso-auth` activation and hosted research tools (arXiv search, web search, shareable artifacts). Manage or cancel anytime at [Verso Cloud Activate](https://verso-cloud-worker.jerrychaox.workers.dev/activate).
+- **Pro ($12/month)**: 3,500 `@` runs per month, 1-click `obsidian://verso-auth` activation and hosted research tools (arXiv search, web search, shareable artifacts). Manage or cancel anytime at [Verso Cloud Activate](https://verso-cloud-worker.jerrychaox.workers.dev/activate?src=readme).
 
 ## Network Usage & Privacy
 
 - **Zero Background or Local-Mode Telemetry**: The plugin never scans your vault, never phones home on startup, and sends nothing in the background. In **Local AI** and **BYOK** modes it makes no request to Verso servers, apart from feedback you choose to send and, only if you turn it on, the optional Verso Research Cloud MCP below. Local AI detection only checks programs on this computer's PATH and local servers on `127.0.0.1`.
-- **User-Initiated Requests Only**: Network requests happen only when you run an `@` directive, a Canvas/PDF action, a Cloud activation check, or send feedback.
+- **User-Initiated Requests Only**: Network requests happen only when you run an `@` directive, a Canvas/PDF action, a Cloud activation check, click **Start 50 free runs**, or send feedback.
 - **User-Initiated Feedback**: Only when you open the Feedback window (command palette, Settings, or the `Feedback` button on a failed task) and click **Send feedback** does the plugin send your message, your optional contact handle, and these labels: engine type, plugin version, operating system and language. It goes to `https://verso-cloud-worker.jerrychaox.workers.dev/v1/feedback`. The window shows exactly what will be included; no note content or vault paths are ever attached.
 - **Temporary Cloud Quality Traces (7-Day Auto-Purge)**: In **Verso Cloud** mode only, the gateway may keep the short `@` instruction, the AI output and edit-size integer counts (lines and characters of the edited range, never its text) for up to 7 days to debug errors. Vault notes and filenames are never stored in trace tables, and no data is used to train models.
 - **External Services Contacted**:

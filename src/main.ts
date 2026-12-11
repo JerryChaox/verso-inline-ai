@@ -114,6 +114,7 @@ export default class ObsidianVersoPlugin extends Plugin {
     this.builtinRunner = new BuiltinAgentRunner(this.store, this.toolExecutor, {
       pluginVersion: this.manifest.version,
       onQuotaExhausted: (plan) => this.openQuotaExhaustedModal(plan),
+      onOpenCloudSettings: () => this.openPluginSettings("cloud"),
     });
     this.mcpServer = new VersoMcpServer(this.store, this.toolExecutor, {
       vaultPath: this.getVaultBasePath(),
@@ -345,6 +346,7 @@ export default class ObsidianVersoPlugin extends Plugin {
       onRefreshCloudBalance: () => this.refreshCloudBalance(),
       onSignOutCloud: () => this.signOutVersoCloud(),
       onUseCloud: () => this.useVersoCloud(),
+      onStartCloudTrial: () => this.startCloudTrial(),
       onUseByok: () => this.useByok(),
       onScanLocalAi: () => this.scanLocalAi(),
       onUseLocalLlm: (svc, model) => this.useLocalLlm(svc, model),
@@ -376,6 +378,38 @@ export default class ObsidianVersoPlugin extends Plugin {
     }
 
     this.updateStatusBar();
+
+    if (!this.store.settings.onboardingShown) {
+      this.app.workspace.onLayoutReady(() => this.showOnboardingNotice());
+    }
+  }
+
+  /** Fresh installs only, once: a local, non-modal hint on how to start. No network. */
+  private showOnboardingNotice(): void {
+    this.store.updateSettings({ onboardingShown: true });
+    const notice = new Notice(
+      createFragment((frag) => {
+        frag.appendText(t("noticeOnboarding"));
+        const link = frag.createEl("a", { text: t("noticeOnboardingLink"), href: "#" });
+        link.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          notice.hide();
+          this.openPluginSettings();
+        });
+      }),
+      20000,
+    );
+  }
+
+  async startCloudTrial(): Promise<boolean> {
+    const claim = await this.builtinRunner.startCloudTrial();
+    if (!claim.ok) {
+      if (claim.message) new Notice(claim.message);
+      return false;
+    }
+    this.useVersoCloud();
+    new Notice(t("noticeTrialReady"));
+    return true;
   }
 
   async activateVersoCloud(token: string, cloudUrlOverride?: string): Promise<boolean> {
@@ -455,6 +489,15 @@ export default class ObsidianVersoPlugin extends Plugin {
   }
 
   signOutVersoCloud(): void {
+    const s = this.store.settings;
+    // A trial token is the only key to its remaining runs: the same install cannot claim another.
+    if (s.cachedPlan === "trial" && s.cloudToken.trim()) {
+      const copied = t("noticeTrialTokenCopied", { runs: s.cachedRunsRemaining ?? "?" });
+      navigator.clipboard.writeText(s.cloudToken.trim()).then(
+        () => new Notice(copied),
+        () => undefined,
+      );
+    }
     this.store.updateSettings({
       cloudToken: "",
       cachedUserEmail: "",

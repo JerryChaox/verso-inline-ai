@@ -145,6 +145,8 @@ export interface VersoSettings {
   /** Local-only counters for the one-time feedback hint; never sent anywhere. */
   completedSuccessCount: number;
   feedbackPromptShown: boolean;
+  /** The one-time first-install Notice; existing installs count as shown. */
+  onboardingShown: boolean;
 }
 
 export interface PersistedData {
@@ -191,6 +193,7 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   lastLocalScan: null,
   completedSuccessCount: 0,
   feedbackPromptShown: false,
+  onboardingShown: false,
 };
 
 export interface JsonSchemaProperty {
@@ -217,6 +220,7 @@ export interface ToolCallResult {
   ok: boolean;
   data?: unknown;
   error?: string;
+  note?: string;
 }
 
 export interface CanvasNode {

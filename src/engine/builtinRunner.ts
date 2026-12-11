@@ -6,12 +6,17 @@ import { getLocale, t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread, JsonSchemaProperty, ToolCallResult, ToolDefinition, VersoSettings } from "../types";
 import { isLocalHttpUrl } from "./localDetector";
-import { EditSizeMetrics, LargeResultFolder, measureEdit, runToolCalls } from "./toolBatch";
+import { EditSizeMetrics, LargeResultFolder, measureEdit, RepeatedCallGuard, runToolCalls } from "./toolBatch";
 
 export interface BuiltinRunnerCallbacks {
   pluginVersion?: string;
   onQuotaExhausted?: (plan: string) => void;
+  /** A signed-out trial user still has runs on the server: send them to paste the token back. */
+  onOpenCloudSettings?: () => void;
 }
+
+/** `message` is the Notice to show; null means a modal or the settings already explained it. */
+type TrialClaimResult = { ok: true } | { ok: false; message: string | null };
 
 function classifyTriggerKind(thread: CommentThread): string {
   const tgt = thread.target;
@@ -140,15 +145,25 @@ export class BuiltinAgentRunner {
     private callbacks: BuiltinRunnerCallbacks = {},
   ) {}
 
+  /** The user-initiated Settings button: the same claim an @ run makes, tagged as `settings_cta`. */
+  async startCloudTrial(): Promise<TrialClaimResult> {
+    const cloudBase = this.store.settings.cloudWorkerUrl.replace(/\/+$/, "");
+    return this.ensureCloudTrialToken(cloudBase, "settings_cta");
+  }
+
   private async ensureCloudTrialToken(
     cloudBase: string,
     triggerKind: string,
-  ): Promise<boolean> {
+  ): Promise<TrialClaimResult> {
     const s = this.store.settings;
-    if (s.cloudToken.trim()) return true;
+    if (s.cloudToken.trim()) return { ok: true };
     if (s.trialClaimed) {
-      this.callbacks.onQuotaExhausted?.(s.cachedPlan || "trial");
-      return false;
+      if (s.cachedRunsRemaining === 0) {
+        this.callbacks.onQuotaExhausted?.(s.cachedPlan || "trial");
+        return { ok: false, message: null };
+      }
+      this.callbacks.onOpenCloudSettings?.();
+      return { ok: false, message: t("noticePasteTrialToken") };
     }
 
     const installId = s.installId.trim() || generateLocalInstallId();
@@ -188,26 +203,22 @@ export class BuiltinAgentRunner {
               typeof json.runsRemaining === "number" ? json.runsRemaining : 50,
             trialClaimed: true,
           });
-          new Notice(t("noticeTrialActivated"));
-          return true;
+          return { ok: true };
         }
       }
 
       if (res.status === 409) {
         this.store.updateSettings({ trialClaimed: true, cachedRunsRemaining: 0 });
         this.callbacks.onQuotaExhausted?.("trial");
-        return false;
+        return { ok: false, message: null };
       }
-
-      if (res.status === 429 || res.status === 503) {
-        this.callbacks.onQuotaExhausted?.("trial");
-        return false;
-      }
+      // A per-network limit or a paused trial pool says nothing about this user's runs: they can retry.
+      if (res.status === 429) return { ok: false, message: t("noticeTrialIpLimit") };
+      if (res.status === 503) return { ok: false, message: t("noticeTrialPaused") };
+      return { ok: false, message: t("noticeTrialFailed", { status: res.status }) };
     } catch {
-      // Fall through to error notice below
+      return { ok: false, message: t("noticeTrialNetwork") };
     }
-
-    return false;
   }
 
   async runForTarget(targetPath: string, triggerThread: CommentThread): Promise<void> {
@@ -218,15 +229,16 @@ export class BuiltinAgentRunner {
 
     // Zero-friction on-demand 50-run trial claim on user's FIRST explicit @ trigger
     if (isCloud && !rawSettings.cloudToken.trim()) {
-      const claimed = await this.ensureCloudTrialToken(cloudBase, triggerKind);
-      if (!claimed) {
+      const claim = await this.ensureCloudTrialToken(cloudBase, triggerKind);
+      if (!claim.ok) {
         this.store.setThreadStatus(triggerThread.id, "open");
-        if (this.store.settings.trialClaimed) return;
-        const msg = t("noticeNeedCloudToken");
-        this.store.addActivity(targetPath, msg, "error", triggerThread.id);
-        new Notice(msg);
+        if (claim.message) {
+          this.store.addActivity(targetPath, claim.message, "error", triggerThread.id);
+          new Notice(claim.message);
+        }
         return;
       }
+      new Notice(t("noticeTrialActivated"));
       rawSettings = this.store.settings;
     }
 
@@ -260,6 +272,9 @@ export class BuiltinAgentRunner {
     }
 
     this.store.setWorkingProgressForPath(targetPath, t("toolWorking"));
+    // Only a lone inline @ thread may end at its diff; a batch of threads still needs every one answered.
+    const inlineThreadId =
+      triggerKind === "inline_at" && pendingHuman.length === 1 ? pendingHuman[0].id : undefined;
 
     const userPrompt = buildReviewPrompt({
       targetPath,
@@ -298,6 +313,7 @@ export class BuiltinAgentRunner {
           tools,
           maxSteps,
           isCloud,
+          inlineThreadId,
         );
       } else if (effectiveSettings.builtinProvider === "anthropic") {
         finalSummary = await this.runAnthropicLoop(
@@ -307,6 +323,7 @@ export class BuiltinAgentRunner {
           tools,
           maxSteps,
           isCloud,
+          inlineThreadId,
         );
       } else {
         finalSummary = await this.runOpenAILoop(
@@ -318,6 +335,7 @@ export class BuiltinAgentRunner {
           isCloud,
           triggerKind,
           traceCapture,
+          inlineThreadId,
         );
       }
 
@@ -422,11 +440,45 @@ export class BuiltinAgentRunner {
     }
   }
 
-  private runTool(targetPath: string, call: NormalizedToolCall, isCloud: boolean): Promise<ToolCallResult> {
+  private runTool(
+    targetPath: string,
+    call: NormalizedToolCall,
+    isCloud: boolean,
+    repeats: RepeatedCallGuard,
+  ): Promise<ToolCallResult> {
     const label = summarizeToolAction(call.name, call.args, this.executor);
     this.store.setWorkingProgressForPath(targetPath, label);
     this.store.addActivity(targetPath, label, "running");
-    return this.executor.execute(call.name, call.args, { allowCloudTools: isCloud });
+    return repeats.run(call.name, call.args, () =>
+      this.executor.execute(call.name, call.args, { allowCloudTools: isCloud }),
+    );
+  }
+
+  /**
+   * A lone inline @ run is done once its diff or edit is in the note: post the rationale as the reply
+   * here instead of spending two more model turns on verso_reply_comment and a closing message.
+   * Returns the reply, or null to keep the loop going.
+   */
+  private finishInlineRun(
+    threadId: string | undefined,
+    calls: NormalizedToolCall[],
+    results: ToolCallResult[],
+  ): string | null {
+    if (!threadId) return null;
+    const landed = calls.find(
+      (call, i) =>
+        results[i].ok && (call.name === "verso_propose_suggestion" || call.name === "verso_edit_note"),
+    );
+    if (!landed) return null;
+    const rationale =
+      landed.name === "verso_propose_suggestion" && typeof landed.args.rationale === "string"
+        ? landed.args.rationale.trim()
+        : "";
+    const reply =
+      rationale || t(landed.name === "verso_propose_suggestion" ? "replySuggestionReady" : "replyEditApplied");
+    // The model may already have replied, in this turn or an earlier one.
+    if (this.store.getThread(threadId)?.status === "working") this.store.appendAiReply(threadId, reply, true);
+    return reply;
   }
 
   private async refreshCloudBalance(): Promise<void> {
@@ -476,6 +528,7 @@ export class BuiltinAgentRunner {
     tools: ToolDefinition[],
     maxSteps: number,
     isCloud = false,
+    inlineThreadId?: string,
   ): Promise<string> {
     const base = (settings.apiBaseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(
       /\/+$/,
@@ -501,6 +554,7 @@ export class BuiltinAgentRunner {
 
     let lastText = "";
     const folder = new LargeResultFolder();
+    const repeats = new RepeatedCallGuard();
 
     for (let step = 0; step < maxSteps; step++) {
       folder.beforeRequest();
@@ -550,7 +604,9 @@ export class BuiltinAgentRunner {
       if (textChunks.length > 0) lastText = textChunks.join(" ");
       if (calls.length === 0) break;
 
-      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud));
+      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud, repeats));
+      const inlineReply = this.finishInlineRun(inlineThreadId, calls, results);
+      if (inlineReply !== null) return inlineReply;
       const responseParts = calls.map((call, i) => {
         const functionResponse: Record<string, unknown> = { name: call.name, response: results[i] };
         folder.track(call.name, call.args, results[i], (folded) => {
@@ -573,6 +629,7 @@ export class BuiltinAgentRunner {
     isCloud = false,
     triggerKind = "inline_at",
     traceCapture?: CloudTraceCapture,
+    inlineThreadId?: string,
   ): Promise<string> {
     const base = (settings.apiBaseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
     const url = `${base}/chat/completions`;
@@ -593,6 +650,7 @@ export class BuiltinAgentRunner {
     let lastText = "";
     const readNoteMessages = new Map<string, Record<string, unknown>>();
     const folder = new LargeResultFolder();
+    const repeats = new RepeatedCallGuard();
 
     for (let step = 0; step < maxSteps; step++) {
       if (traceCapture) traceCapture.steps = step + 1;
@@ -709,7 +767,7 @@ export class BuiltinAgentRunner {
         }
         return { id: rc.id, name: rc.function.name, args };
       });
-      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud));
+      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud, repeats));
 
       calls.forEach((call, i) => {
         const { name: toolName, args: parsedArgs } = call;
@@ -767,6 +825,9 @@ export class BuiltinAgentRunner {
           toolMessage.content = JSON.stringify(folded);
         });
       });
+
+      const inlineReply = this.finishInlineRun(inlineThreadId, calls, results);
+      if (inlineReply !== null) return inlineReply;
     }
 
     return lastText;
@@ -779,6 +840,7 @@ export class BuiltinAgentRunner {
     tools: ToolDefinition[],
     maxSteps: number,
     isCloud = false,
+    inlineThreadId?: string,
   ): Promise<string> {
     const base = (settings.apiBaseUrl || "https://api.anthropic.com/v1").replace(/\/+$/, "");
     const url = `${base}/messages`;
@@ -792,6 +854,7 @@ export class BuiltinAgentRunner {
 
     let lastText = "";
     const folder = new LargeResultFolder();
+    const repeats = new RepeatedCallGuard();
 
     for (let step = 0; step < maxSteps; step++) {
       folder.beforeRequest();
@@ -847,7 +910,9 @@ export class BuiltinAgentRunner {
 
       if (calls.length === 0) break;
 
-      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud));
+      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud, repeats));
+      const inlineReply = this.finishInlineRun(inlineThreadId, calls, results);
+      if (inlineReply !== null) return inlineReply;
       const toolResults = calls.map((call, i) => {
         const block: Record<string, unknown> = {
           type: "tool_result",

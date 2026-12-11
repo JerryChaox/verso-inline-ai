@@ -6,6 +6,6 @@
   "description": "Type @ in any note for inline AI edits with rendered diffs, build clickable verso-map thinking maps that jump to note lines and highlighted PDF pages, and run it free on your own Claude Code, Codex or Ollama.",
   "author": "JerryChaox",
   "authorUrl": "https://github.com/JerryChaox",
-  "fundingUrl": "https://verso-cloud-worker.jerrychaox.workers.dev/activate",
+  "fundingUrl": "https://verso-cloud-worker.jerrychaox.workers.dev/activate?src=obsidian_funding",
   "isDesktopOnly": true
 }

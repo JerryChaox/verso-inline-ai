@@ -20,6 +20,7 @@ export interface SettingsTabCallbacks {
   onRefreshCloudBalance: () => Promise<void>;
   onSignOutCloud: () => void;
   onUseCloud: () => void;
+  onStartCloudTrial: () => Promise<boolean>;
   onUseByok: () => void;
   onScanLocalAi: () => Promise<LocalScanResult>;
   onUseLocalLlm: (service: DetectedHttpService, model: string) => void;
@@ -59,6 +60,7 @@ export class VersoSettingTab extends PluginSettingTab {
   private advancedOpen: boolean | null = null;
   private undetectedOpen = false;
   private replaceTokenOpen = false;
+  private startingTrial = false;
 
   constructor(
     app: App,
@@ -331,22 +333,30 @@ export class VersoSettingTab extends PluginSettingTab {
     const group = settingGroup(parent);
     const account = new Setting(group).setName(t("cloudAccountName"));
     const desc = createFragment((frag) => {
-      frag.appendText(isActivated ? this.describeCloudAccount() : t("cloudSignInDesc"));
+      frag.appendText(
+        isActivated
+          ? this.describeCloudAccount()
+          : s.trialClaimed
+            ? t("cloudTrialSignedOutDesc")
+            : t("cloudSignInDesc"),
+      );
       if (isActivated) {
         frag.appendText(" · ");
         frag.createEl("a", { cls: "verso-nowrap", text: t("btnActivateBrowser"), href: activateUrl });
       }
     });
     account.setDesc(desc);
-    account.addButton((btn) => {
-      btn.setButtonText(isCloudActive ? t("btnInUse") : t("btnUseCloud")).onClick(() => {
-        this.callbacks.onUseCloud();
-        this.display();
-      });
-      if (isActivated) btn.setCta();
-    });
     if (isActivated) {
       account
+        .addButton((btn) =>
+          btn
+            .setCta()
+            .setButtonText(isCloudActive ? t("btnInUse") : t("btnUseCloud"))
+            .onClick(() => {
+              this.callbacks.onUseCloud();
+              this.display();
+            }),
+        )
         .addButton((btn) =>
           btn.setButtonText(t("btnRefresh")).onClick(async () => {
             await this.callbacks.onRefreshCloudBalance();
@@ -360,12 +370,28 @@ export class VersoSettingTab extends PluginSettingTab {
           }),
         );
     } else {
-      account.addButton((btn) =>
-        btn
-          .setCta()
-          .setButtonText(t("btnActivateInBrowser"))
-          .onClick(() => window.open(activateUrl, "_blank")),
-      );
+      account.addButton((btn) => {
+        btn.setButtonText(t("btnPlans")).onClick(() => window.open(activateUrl, "_blank"));
+        if (s.trialClaimed) btn.setCta();
+      });
+      if (!s.trialClaimed) {
+        account.addButton((btn) =>
+          btn
+            .setCta()
+            .setButtonText(t("btnStartTrial"))
+            .setDisabled(this.startingTrial)
+            .onClick(async () => {
+              this.startingTrial = true;
+              btn.setDisabled(true);
+              try {
+                await this.callbacks.onStartCloudTrial();
+              } finally {
+                this.startingTrial = false;
+                this.display();
+              }
+            }),
+        );
+      }
     }
 
     if (!isActivated) {

@@ -103,6 +103,8 @@ export class VersoStore {
     this.persistFn = persistFn;
     this.settings = {
       ...DEFAULT_SETTINGS,
+      // Saved data predating the setting means an existing install, which never gets the first-install Notice.
+      ...(initial ? { onboardingShown: true } : {}),
       ...(initial?.settings ?? {}),
     };
     // Upgrade untouched legacy default (12) to 20 so multi-step research workflows have room to finish cleanly
