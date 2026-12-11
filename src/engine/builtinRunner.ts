@@ -4,8 +4,9 @@ import { formatBackendRequestError } from "../core/routingInfo";
 import { VersoToolExecutor } from "../core/tools";
 import { getLocale, t } from "../i18n";
 import { VersoStore } from "../state/store";
-import { CommentThread, JsonSchemaProperty, ToolDefinition, VersoSettings } from "../types";
+import { CommentThread, JsonSchemaProperty, ToolCallResult, ToolDefinition, VersoSettings } from "../types";
 import { isLocalHttpUrl } from "./localDetector";
+import { EditSizeMetrics, LargeResultFolder, measureEdit, runToolCalls } from "./toolBatch";
 
 export interface BuiltinRunnerCallbacks {
   pluginVersion?: string;
@@ -65,6 +66,7 @@ interface CloudTraceCapture {
   toolErrors: string[];
   aiOutput: string;
   rationale: string;
+  editSize?: EditSizeMetrics;
 }
 
 function summarizeToolAction(
@@ -345,6 +347,7 @@ export class BuiltinAgentRunner {
           toolErrors: traceCapture.toolErrors,
           steps: traceCapture.steps,
           latencyMs: Date.now() - tStart,
+          ...traceCapture.editSize,
         });
       }
     } catch (err) {
@@ -370,6 +373,7 @@ export class BuiltinAgentRunner {
           toolErrors: traceCapture.toolErrors,
           steps: traceCapture.steps,
           latencyMs: Date.now() - tStart,
+          ...traceCapture.editSize,
         });
       }
       this.store.addActivity(targetPath, `Error: ${message}`, "error", triggerThread.id);
@@ -394,7 +398,7 @@ export class BuiltinAgentRunner {
       toolErrors: string[];
       steps: number;
       latencyMs: number;
-    },
+    } & Partial<EditSizeMetrics>,
   ): Promise<void> {
     if (!cloudBase || !token.trim()) return;
     try {
@@ -416,6 +420,13 @@ export class BuiltinAgentRunner {
     } catch {
       // Non-blocking best-effort trace
     }
+  }
+
+  private runTool(targetPath: string, call: NormalizedToolCall, isCloud: boolean): Promise<ToolCallResult> {
+    const label = summarizeToolAction(call.name, call.args, this.executor);
+    this.store.setWorkingProgressForPath(targetPath, label);
+    this.store.addActivity(targetPath, label, "running");
+    return this.executor.execute(call.name, call.args, { allowCloudTools: isCloud });
   }
 
   private async refreshCloudBalance(): Promise<void> {
@@ -489,8 +500,10 @@ export class BuiltinAgentRunner {
     }));
 
     let lastText = "";
+    const folder = new LargeResultFolder();
 
     for (let step = 0; step < maxSteps; step++) {
+      folder.beforeRequest();
       const response = await requestUrl({
         url,
         method: "POST",
@@ -537,21 +550,14 @@ export class BuiltinAgentRunner {
       if (textChunks.length > 0) lastText = textChunks.join(" ");
       if (calls.length === 0) break;
 
-      const responseParts: Array<Record<string, unknown>> = [];
-      for (const call of calls) {
-        const label = summarizeToolAction(call.name, call.args, this.executor);
-        this.store.setWorkingProgressForPath(targetPath, label);
-        this.store.addActivity(targetPath, label, "running");
-        const result = await this.executor.execute(call.name, call.args, {
-          allowCloudTools: isCloud,
+      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud));
+      const responseParts = calls.map((call, i) => {
+        const functionResponse: Record<string, unknown> = { name: call.name, response: results[i] };
+        folder.track(call.name, call.args, results[i], (folded) => {
+          functionResponse.response = folded;
         });
-        responseParts.push({
-          functionResponse: {
-            name: call.name,
-            response: result,
-          },
-        });
-      }
+        return { functionResponse };
+      });
       contents.push({ role: "user", parts: responseParts });
     }
 
@@ -585,10 +591,12 @@ export class BuiltinAgentRunner {
     }));
 
     let lastText = "";
-    const readNoteMsgIndices = new Map<string, number>();
+    const readNoteMessages = new Map<string, Record<string, unknown>>();
+    const folder = new LargeResultFolder();
 
     for (let step = 0; step < maxSteps; step++) {
       if (traceCapture) traceCapture.steps = step + 1;
+      folder.beforeRequest();
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
@@ -692,25 +700,26 @@ export class BuiltinAgentRunner {
       const rawCalls = msg.tool_calls ?? [];
       if (rawCalls.length === 0) break;
 
-      for (const rc of rawCalls) {
-        let parsedArgs: Record<string, unknown>;
+      const calls: NormalizedToolCall[] = rawCalls.map((rc) => {
+        let args: Record<string, unknown>;
         try {
-          parsedArgs = JSON.parse(rc.function.arguments || "{}") as Record<string, unknown>;
+          args = JSON.parse(rc.function.arguments || "{}") as Record<string, unknown>;
         } catch {
-          parsedArgs = {};
+          args = {};
         }
-        const toolName = rc.function.name;
-        const label = summarizeToolAction(toolName, parsedArgs, this.executor);
-        this.store.setWorkingProgressForPath(targetPath, label);
-        this.store.addActivity(targetPath, label, "running");
-        const result = await this.executor.execute(toolName, parsedArgs, {
-          allowCloudTools: isCloud,
-        });
+        return { id: rc.id, name: rc.function.name, args };
+      });
+      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud));
+
+      calls.forEach((call, i) => {
+        const { name: toolName, args: parsedArgs } = call;
+        const result = results[i];
 
         if (traceCapture) {
           if (!result.ok && result.error) {
             traceCapture.toolErrors.push(`${toolName}: ${result.error.slice(0, 140)}`);
           }
+          traceCapture.editSize = measureEdit(toolName, parsedArgs, result) ?? traceCapture.editSize;
           if (toolName === "verso_propose_suggestion" && result.ok) {
             if (typeof parsedArgs.replacementText === "string") {
               traceCapture.aiOutput = parsedArgs.replacementText;
@@ -734,25 +743,30 @@ export class BuiltinAgentRunner {
           }
         }
 
+        const toolMessage: Record<string, unknown> = {
+          role: "tool",
+          tool_call_id: call.id,
+          content: JSON.stringify(result),
+        };
+
         // Collapse older verso_read_note snapshots for the same path so the full note is never duplicated in messages[]
         if (toolName === "verso_read_note" && result.ok) {
           const noteKey = typeof parsedArgs.path === "string" ? parsedArgs.path : targetPath;
-          const prevIdx = readNoteMsgIndices.get(noteKey);
-          if (prevIdx !== undefined && messages[prevIdx]) {
-            messages[prevIdx].content = JSON.stringify({
+          const previous = readNoteMessages.get(noteKey);
+          if (previous) {
+            previous.content = JSON.stringify({
               ok: true,
               note: "[Earlier note snapshot superseded by newer verso_read_note below]",
             });
           }
-          readNoteMsgIndices.set(noteKey, messages.length);
+          readNoteMessages.set(noteKey, toolMessage);
         }
 
-        messages.push({
-          role: "tool",
-          tool_call_id: rc.id,
-          content: JSON.stringify(result),
+        messages.push(toolMessage);
+        folder.track(toolName, parsedArgs, result, (folded) => {
+          toolMessage.content = JSON.stringify(folded);
         });
-      }
+      });
     }
 
     return lastText;
@@ -777,8 +791,10 @@ export class BuiltinAgentRunner {
     }));
 
     let lastText = "";
+    const folder = new LargeResultFolder();
 
     for (let step = 0; step < maxSteps; step++) {
+      folder.beforeRequest();
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         "anthropic-version": "2023-06-01",
@@ -831,20 +847,18 @@ export class BuiltinAgentRunner {
 
       if (calls.length === 0) break;
 
-      const toolResults: Array<Record<string, unknown>> = [];
-      for (const call of calls) {
-        const label = summarizeToolAction(call.name, call.args, this.executor);
-        this.store.setWorkingProgressForPath(targetPath, label);
-        this.store.addActivity(targetPath, label, "running");
-        const result = await this.executor.execute(call.name, call.args, {
-          allowCloudTools: isCloud,
-        });
-        toolResults.push({
+      const results = await runToolCalls(calls, (call) => this.runTool(targetPath, call, isCloud));
+      const toolResults = calls.map((call, i) => {
+        const block: Record<string, unknown> = {
           type: "tool_result",
           tool_use_id: call.id,
-          content: JSON.stringify(result),
+          content: JSON.stringify(results[i]),
+        };
+        folder.track(call.name, call.args, results[i], (folded) => {
+          block.content = JSON.stringify(folded);
         });
-      }
+        return block;
+      });
       messages.push({ role: "user", content: toolResults });
     }
 

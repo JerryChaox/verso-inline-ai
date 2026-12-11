@@ -9,6 +9,7 @@ import {
   computeTextEdits,
   slugifyTitle,
 } from "./revision";
+import { PdfReadOptions } from "./pdfText";
 import { VaultBridge } from "./vaultBridge";
 
 export const VERSO_TOOL_DEFINITIONS: ToolDefinition[] = [
@@ -189,11 +190,18 @@ export const VERSO_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "verso_read_file_context",
     description:
-      "Read a vault file (markdown, json, code, or metadata for binary files like PDF/images).",
+      "Read a vault file: text files (markdown, json, code) in full, and the extracted text of local PDFs. For a PDF, a call with only path returns pageCount, the first 2 pages and a per-page index (first line + numbered section headings) so you can pick the page; query finds a section number or phrase (e.g. \"4.2\" or \"Core Finding\") and returns the matching pages with highlighted snippets; page/pageEnd read specific pages (up to 5 per call). Prefer this over searching the web when the paper is in the vault. Other binary files return metadata only.",
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string" },
+        path: { type: "string", description: "Vault-relative file path (e.g. from verso_search_vault)." },
+        page: { type: "number", description: "PDF only: 1-based page to read." },
+        pageEnd: { type: "number", description: "PDF only: last page to read with page (at most 5 pages per call)." },
+        query: {
+          type: "string",
+          description:
+            "PDF only: case-insensitive section number, heading or phrase to find across pages. With page/pageEnd, searches only those pages and centers long pages on the match.",
+        },
       },
       required: ["path"],
     },
@@ -308,7 +316,7 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "academic_search",
     description:
-      "Search Verso Scholar Index (250M+ peer-reviewed papers across Economics, Management, Finance, Social Sciences, Medicine, CS, Physics, and more) and return verified titles, authors, journals, years, citation counts, DOIs, and abstracts.",
+      "Search Verso Scholar Index (250M+ peer-reviewed papers across Economics, Management, Finance, Social Sciences, Medicine, CS, Physics, and more) and return verified titles, authors, journals, years, citation counts, DOIs, and abstracts. For a known paper's DOI, authors, journal, year or other metadata, call this first instead of fetching web pages one by one.",
     inputSchema: {
       type: "object",
       properties: {
@@ -340,12 +348,14 @@ export const VERSO_CLOUD_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "web_fetch",
     description:
-      "Fetch and read clean Markdown content from a specific public web URL via Verso Cloud Reader. Use when the user pastes a link or you need details from a specific web page.",
+      "Fetch clean Markdown from a specific public web URL via Verso Cloud Reader. Long pages come back one slice at a time: pass find (a section number like \"4.2\" or a heading) to start right before it, or offset = nextOffset to keep reading. The response reports totalChars, offset, hasMore and nextOffset, plus matched/matchOffset with find.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "Public http(s) URL to read." },
         maxChars: { type: "number", description: "Max Markdown characters to return (default 6000, max 12000)." },
+        offset: { type: "number", description: "Character offset to start from (default 0); pass nextOffset to continue." },
+        find: { type: "string", description: "Case-insensitive text to jump to, searched from offset (e.g. \"4.2\")." },
       },
       required: ["url"],
     },
@@ -574,7 +584,11 @@ export class VersoToolExecutor {
             typeof args.limit === "number" ? args.limit : 8,
           );
         case "verso_read_file_context":
-          return await this.readFileContext(stringArg(args.path));
+          return await this.readFileContext(stringArg(args.path), {
+            page: optionalNumber(args.page),
+            pageEnd: optionalNumber(args.pageEnd),
+            query: optionalString(args.query),
+          });
         case "verso_canvas_read":
           return await this.canvasRead(
             stringArg(args.path),
@@ -955,8 +969,8 @@ export class VersoToolExecutor {
     };
   }
 
-  private async readFileContext(path: string): Promise<ToolCallResult> {
-    const info = await this.vault.getFileContext(path);
+  private async readFileContext(path: string, pdf: PdfReadOptions): Promise<ToolCallResult> {
+    const info = await this.vault.getFileContext(path, pdf);
     if (!info) return { ok: false, error: `File not found: ${path}` };
     return { ok: true, data: info };
   }
@@ -1165,6 +1179,11 @@ function stringArg(value: unknown, fallback = ""): string {
 
 function optionalString(value: unknown): string | undefined {
   return stringArg(value) || undefined;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(n) ? n : undefined;
 }
 
 /**

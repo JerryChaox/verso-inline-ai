@@ -1,4 +1,5 @@
-import { App, MarkdownView, TFile, normalizePath } from "obsidian";
+import { App, MarkdownView, TFile, loadPdfJs, normalizePath } from "obsidian";
+import { PdfDocumentLike, PdfReadOptions, PdfTextView, readPdfText } from "./pdfText";
 import { ComputedRangeEdit } from "./revision";
 import { scoreVaultPathAndMetadata, tokenizeVaultQuery } from "./vaultSearch";
 
@@ -17,6 +18,12 @@ export interface FileContextInfo {
   size: number;
   isText: boolean;
   content?: string;
+  pdf?: PdfTextView;
+  pdfError?: string;
+}
+
+interface PdfJsLib {
+  getDocument(src: { data: Uint8Array }): { promise: Promise<PdfDocumentLike> };
 }
 
 export interface VaultBridge {
@@ -26,7 +33,7 @@ export interface VaultBridge {
   writeFile(path: string, content: string): Promise<void>;
   applyNoteRangeEdits(path: string, ranges: ComputedRangeEdit[], fallbackContent: string): Promise<void>;
   searchVault(query: string, limit: number): Promise<VaultSearchHit[]>;
-  getFileContext(path: string): Promise<FileContextInfo | null>;
+  getFileContext(path: string, pdf?: PdfReadOptions): Promise<FileContextInfo | null>;
   refreshCanvasIfOpen(path: string): Promise<void>;
 }
 
@@ -222,20 +229,32 @@ export class ObsidianVaultBridge implements VaultBridge {
     return scored.slice(0, Math.max(1, Math.min(limit, 20))).map((s) => s.hit);
   }
 
-  async getFileContext(path: string): Promise<FileContextInfo | null> {
+  async getFileContext(path: string, pdf: PdfReadOptions = {}): Promise<FileContextInfo | null> {
     const normalized = normalizePath(path);
     const file = this.app.vault.getAbstractFileByPath(normalized);
     if (!(file instanceof TFile)) return null;
     const ext = file.extension.toLowerCase();
     const isText = TEXT_EXTENSIONS.has(ext);
     const content = isText ? await this.app.vault.cachedRead(file) : undefined;
-    return {
+    const info: FileContextInfo = {
       path: file.path,
       extension: ext,
       size: file.stat.size,
       isText,
       content: content?.slice(0, 24000),
     };
+    if (ext === "pdf") {
+      try {
+        info.pdf = await readPdfText(async () => {
+          const pdfjs = (await loadPdfJs()) as PdfJsLib;
+          const data = new Uint8Array(await this.app.vault.readBinary(file));
+          return pdfjs.getDocument({ data }).promise;
+        }, pdf);
+      } catch (err) {
+        info.pdfError = `Could not extract PDF text: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    return info;
   }
 
   async refreshCanvasIfOpen(path: string): Promise<void> {

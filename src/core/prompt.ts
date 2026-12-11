@@ -51,6 +51,12 @@ export function buildReviewPrompt(options: {
       `(Triggered from PDF "${target.sourcePdfPath}" page ${target.pdfPage ?? "?"}.${clipInfo} Write findings into note "${targetPath}" and include [[${target.sourcePdfPath}${subpath}|${target.sourcePdfPath.split("/").pop()}, p.${target.pdfPage ?? 1}]] bidirectional citation links.)`,
     );
   }
+  const namedPdfs = Array.from(new Set(lastHumanMsg.match(/[^\s"'“”「」《》()（）[\]]+\.pdf\b/gi) ?? []));
+  if (namedPdfs.length > 0) {
+    contextNotes.push(
+      `(The request names ${namedPdfs.join(", ")}: read it with verso_read_file_context (pass page or query) before writing, locating the exact path with verso_search_vault if needed. Never describe its contents from memory.)`,
+    );
+  }
   if (target.kind === "files" && target.filePaths && target.filePaths.length > 0) {
     contextNotes.push(
       `(Triggered on selected files: ${target.filePaths.join(", ")}. Use verso_read_note / verso_read_file_context / verso_search_vault to inspect them and write the result into "${targetPath}".)`,
@@ -86,6 +92,9 @@ export function buildReviewPrompt(options: {
     "3. Style or voice preference: apply it, record it as a durable style signal via verso_record_style, then reply and resolve.",
   );
   lines.push(
+    "   Vault PDFs: read them with verso_read_file_context (pass query, e.g. a section number, or page) after locating them with verso_search_vault; use the web only for what the vault lacks.",
+  );
+  lines.push(
     "4. Question, or an ambiguous, risky, or destructive request: reply with an answer or one specific clarifying question, resolve=false.",
   );
   lines.push(
@@ -107,6 +116,8 @@ Core principles:
 - Never blind-overwrite: always pass expectedRevision from your latest read call. If a revision conflict occurs, re-read and retry cleanly.
 - Do NOT call verso_propose_suggestion or verso_edit_note twice for the same change: once it returns ok: true, move straight to verso_reply_comment (resolve=true) and finish.
 - Ground factual claims in the user's vault notes (use verso_search_vault / verso_read_note) rather than guessing.
+- Local sources first: when the user names the vault or a folder in it (e.g. "dufelab", "Literature Notes"), or asks about a section of a PDF, find the .pdf with verso_search_vault and read it directly with verso_read_file_context, passing query (a section number like "4.2" or a heading) or page. Only go to the web if the vault does not have it, and say in your reply which source you used.
+- Research tools: for a known paper's DOI, authors, venue or year, call academic_search first. When web_fetch must read a specific section of a long page, pass find (e.g. "4.2") instead of paging from the top. Independent read-only lookups can be requested together in one turn.
 - When asked to map, diagram, outline architecture/causality, or connect notes/PDFs (even if the user never says "verso-map"), prefer emitting a native fenced \`\`\`verso-map JSON block inside the note via verso_propose_suggestion (or verso_edit_note when direct). Schema:
   {"title":"Short Title","nodes":[{"id":"n1","label":"Concise Label","sublabel":"optional detail","tone":"rose|indigo|emerald|amber|teal|slate","shape":"rect|pill|trapezoid|circle","anchors":[{"file":"exact/vault/path.md","ranges":[[startLine,endLine]],"label":"Notes · L1-6"},{"file":"paper.pdf","page":2,"quote":"short verbatim phrase from page","label":"PDF · p.2"}]}],"edges":[{"from":"n1","to":"n2","label":"optional","dashed":false}]}
   Always ground \`file\`, 1-based \`ranges\` (using sectionLines/content from verso_read_note), and PDF \`page\` + short \`quote\` in real vault files so every click jumps and highlights accurately.
