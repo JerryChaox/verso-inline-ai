@@ -18,9 +18,11 @@ import {
   removeStaleMcpConfigs,
   summarizeCliOutput,
   VersoMcpServer,
+  withCodexCloudMcp,
 } from "../src/engine/mcpServer";
+import { describeExecutionRoute } from "../src/core/routingInfo";
 import { setLocaleOverrideForTest } from "../src/i18n";
-import { VersoStore } from "../src/state/store";
+import { alignActiveCliWithTemplate, VersoStore } from "../src/state/store";
 import type { CommentThread, VersoSettings } from "../src/types";
 
 setLocaleOverrideForTest("en");
@@ -241,7 +243,7 @@ describe("CLI output helpers and MCP config pinning", () => {
     expect(claude).toContain('--mcp-config "{{mcpConfig}}" --strict-mcp-config');
     expect(claude).toContain('--tools "Read,WebFetch,WebSearch" --permission-mode dontAsk');
     // A blanket "Read" approval would let the agent read any file on disk; cwd (the vault) scopes it.
-    expect(claude).toContain('--allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"');
+    expect(claude).toContain('--allowedTools "mcp__obsidian-verso__*,mcp__verso-cloud__*,WebFetch,WebSearch"');
     expect(buildCliSpawnCommand(claude, { slug: "s", model: "m", prompt: "p", platform: "darwin" })).toContain(
       '--mcp-config "$VERSO_MCP_CONFIG"',
     );
@@ -258,6 +260,7 @@ describe("CLI output helpers and MCP config pinning", () => {
       ['/opt/homebrew/bin/claude -p "{{prompt}}" --allowedTools "mcp__obsidian-verso__*"', claude], // 0.4.1
       ['/opt/homebrew/bin/claude -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"', claude], // 0.4.2
       ['/opt/homebrew/bin/claude -p "{{prompt}}" --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"', claude], // 0.4.3–0.4.5
+      ['/opt/homebrew/bin/claude -p --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"', claude], // 0.4.6–0.4.7
       ['/opt/homebrew/bin/codex exec "{{prompt}}"', codex],
       [`"${winCodex}" exec "{{prompt}}"`, buildCliCommandTemplate("codex", winCodex)],
     ];
@@ -390,5 +393,102 @@ describe("CLI summary edge cases", () => {
     expect(summarizeCliOutput({ stdout: "", stderr: "at least one model must be configured" }).detail).toBe(
       "at least one model must be configured",
     );
+  });
+});
+
+describe("Verso Cloud research MCP for local CLIs (opt-in)", () => {
+  const CLOUD = "https://cloud.verso.test";
+  // A stand-in `codex` that prints the argv and env it was given, so the real /bin/sh spawn path is exercised.
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "verso-fake-codex-"));
+  const fakeCodex = path.join(binDir, "codex");
+  fs.writeFileSync(fakeCodex, `#!/bin/sh\necho "argv=$* auth=$VERSO_CLOUD_AUTHORIZATION config=$VERSO_MCP_CONFIG"\nexit 1\n`, { mode: 0o755 });
+  const codexTemplate = buildCliCommandTemplate("codex", fakeCodex);
+  const claudeProbe = `echo "config=$VERSO_MCP_CONFIG auth=$VERSO_CLOUD_AUTHORIZATION"; exit 1 # --mcp-config "{{mcpConfig}}"`;
+
+  const run = async (settings: Partial<VersoSettings>) => {
+    const { store, submit } = setup({ cloudWorkerUrl: CLOUD, cloudToken: "vs_live", ...settings });
+    const thread = await submit();
+    await waitUntilSettled(store, thread.id);
+    // The activity log keeps the full output; the pill's lastError is truncated.
+    const output = store.activities.find((a) => a.status === "error")?.summary ?? "";
+    return { output, store };
+  };
+
+  it("is off by default: no verso-cloud server, no cloud credential in the Claude config or Codex run", async () => {
+    const { server } = setup({ cloudWorkerUrl: CLOUD, cloudToken: "vs_live" });
+    expect(Object.keys(JSON.parse(server.buildMcpConfigJson()).mcpServers)).toEqual(["obsidian-verso"]);
+
+    const claude = await run({ activeLocalAi: "claude", cliCommandTemplate: claudeProbe });
+    expect(claude.output).not.toMatch(/verso-cloud|vs_live/);
+    const codex = await run({ activeLocalAi: "codex", cliCommandTemplate: codexTemplate });
+    expect(codex.output).not.toMatch(/verso-cloud|vs_live|VERSO_CLOUD_AUTHORIZATION/);
+  });
+
+  it("never mounts a dead server when opted in without a Cloud token", async () => {
+    const { server } = setup({ attachCloudResearchMcp: true, cloudToken: "  " });
+    expect(JSON.parse(server.buildMcpConfigJson()).mcpServers["verso-cloud"]).toBeUndefined();
+
+    const codex = await run({ attachCloudResearchMcp: true, cloudToken: "", activeLocalAi: "codex", cliCommandTemplate: codexTemplate });
+    expect(codex.output).not.toMatch(/verso-cloud|VERSO_CLOUD_AUTHORIZATION|auth=Bearer/);
+  });
+
+  it("mounts verso-cloud next to obsidian-verso for Claude Code, with its tools pre-approved", async () => {
+    const { server } = setup({ attachCloudResearchMcp: true, cloudWorkerUrl: `${CLOUD}/`, cloudToken: " vs_live " });
+    expect(JSON.parse(server.buildMcpConfigJson()).mcpServers).toEqual({
+      "obsidian-verso": { type: "http", url: "http://127.0.0.1:27124/mcp" },
+      "verso-cloud": { type: "http", url: `${CLOUD}/mcp`, headers: { Authorization: "Bearer vs_live" } },
+    });
+    expect(buildCliCommandTemplate("claude", "claude")).toContain("mcp__verso-cloud__*");
+
+    const claude = await run({
+      attachCloudResearchMcp: true,
+      activeLocalAi: "claude",
+      activeLocalAiLabel: "Claude Code",
+      cliCommandTemplate: claudeProbe,
+    });
+    expect(claude.output).toContain(`"verso-cloud":{"type":"http","url":"${CLOUD}/mcp","headers":{"Authorization":"Bearer vs_live"}}`);
+    expect(claude.output).toMatch(/auth=$/);
+    expect(claude.store.activities.some((a) => a.summary === "Spawning Claude Code + Verso Cloud research MCP…")).toBe(true);
+  });
+
+  it("adds verso-cloud to one Codex run via -c, with the bearer only in the child env", async () => {
+    const codex = await run({ attachCloudResearchMcp: true, activeLocalAi: "codex", cliCommandTemplate: codexTemplate });
+    expect(codex.output).toContain(
+      `-c mcp_servers.verso-cloud.url=${CLOUD}/mcp -c mcp_servers.verso-cloud.env_http_headers.Authorization=VERSO_CLOUD_AUTHORIZATION -c mcp_servers.verso-cloud.default_tools_approval_mode=approve`,
+    );
+    expect(codex.output).toContain("-c mcp_servers.obsidian-verso.url=http://127.0.0.1:27124/mcp");
+    expect(codex.output).toContain("auth=Bearer vs_live");
+    expect(codex.output.slice(0, codex.output.indexOf(" auth="))).not.toContain("vs_live");
+    // Codex never reads --mcp-config, so its env config stays local-only.
+    expect(codex.output).not.toMatch(/config=.*verso-cloud/);
+
+    // Gemini and other CLIs are not wired for it: no credential leaks into their env.
+    const gemini = await run({ attachCloudResearchMcp: true, activeLocalAi: "gemini", cliCommandTemplate: `echo "auth=$VERSO_CLOUD_AUTHORIZATION cfg=$VERSO_MCP_CONFIG"; exit 1` });
+    expect(gemini.output).not.toMatch(/vs_live|verso-cloud/);
+  });
+
+  it("refuses a Cloud URL that a shell would interpret instead of quoting it", () => {
+    expect(withCodexCloudMcp('"C:\\npm\\codex.cmd" exec -', "https://x.dev/mcp")).toBe(
+      '"C:\\npm\\codex.cmd" exec -c mcp_servers.verso-cloud.url=https://x.dev/mcp -c mcp_servers.verso-cloud.env_http_headers.Authorization=VERSO_CLOUD_AUTHORIZATION -c mcp_servers.verso-cloud.default_tools_approval_mode=approve -',
+    );
+    for (const bad of ["https://x.dev/mcp;rm -rf ~", "https://x.dev/$(id)/mcp", "https://x.dev/%PATH%/mcp", 'https://x.dev/"/mcp']) {
+      expect(() => withCodexCloudMcp("codex exec -", bad)).toThrow(/plain http/);
+    }
+  });
+
+  it("names the CLI the template really runs in the status, route and activity log", async () => {
+    const stale = { activeLocalAi: "claude", activeLocalAiLabel: "Claude Code", cliCommandTemplate: codexTemplate } as const;
+    const store = new VersoStore({ settings: { engineMode: "external_mcp", wakeupMode: "cli", ...stale } }, async () => {});
+    expect([store.settings.activeLocalAi, store.settings.activeLocalAiLabel]).toEqual(["codex", "Codex CLI"]);
+    expect(describeExecutionRoute(store.settings).modelLabel).toBe("Codex CLI (hosted by OpenAI)");
+
+    store.updateSettings({ cliCommandTemplate: buildCliCommandTemplate("claude", "/opt/homebrew/bin/claude") });
+    expect(alignActiveCliWithTemplate(store.settings)).toEqual({ activeLocalAi: "claude", activeLocalAiLabel: "Claude Code" });
+    // Hand-configured templates and local HTTP models keep their identity.
+    expect(alignActiveCliWithTemplate({ ...store.settings, cliCommandTemplate: "my-agent run" })).toEqual({});
+    expect(alignActiveCliWithTemplate({ ...store.settings, activeLocalAi: "ollama" })).toEqual({});
+
+    const unnamed = await run({ activeLocalAi: "none", activeLocalAiLabel: "", cliCommandTemplate: codexTemplate });
+    expect(unnamed.store.activities.some((a) => a.summary === "Spawning Codex CLI…")).toBe(true);
   });
 });

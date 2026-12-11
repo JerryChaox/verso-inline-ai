@@ -9,7 +9,7 @@ import {
   VersoSettings,
 } from "../types";
 import { FEEDBACK_PROMPT_AFTER_SUCCESSES } from "../core/feedback";
-import { buildCliCommandTemplate } from "../engine/localDetector";
+import { buildCliCommandTemplate, cliAgentForTemplate } from "../engine/localDetector";
 import { t } from "../i18n";
 
 export interface QueuedWakeupEvent {
@@ -47,6 +47,13 @@ const LEGACY_CLI_TEMPLATES: Array<{ agent: "claude" | "codex"; pattern: RegExp }
       String.raw`^${BIN} -p "\{\{prompt\}\}" --mcp-config "\{\{mcpConfig\}\}" --strict-mcp-config --tools "(Read,)?WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__\*,WebFetch,WebSearch"$`,
     ),
   },
+  // claude 0.4.6–0.4.7: Verso Cloud research tools not pre-approved
+  {
+    agent: "claude",
+    pattern: new RegExp(
+      String.raw`^${BIN} -p --mcp-config "\{\{mcpConfig\}\}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__\*,WebFetch,WebSearch"$`,
+    ),
+  },
   // codex ≤0.4.5: fails outside Git repos, cannot reach Verso tools, prompt as an argument
   { agent: "codex", pattern: new RegExp(String.raw`^${BIN} exec "\{\{prompt\}\}"$`) },
 ];
@@ -61,6 +68,19 @@ export function upgradeLegacyCliTemplate(template: string): string {
     }
   }
   return template;
+}
+
+const CLI_KINDS = new Set<VersoSettings["activeLocalAi"]>(["agy", "claude", "codex", "gemini", "pi"]);
+
+/**
+ * Keeps the active CLI's identity in step with the template that actually runs, so a hand-edited
+ * template (e.g. Claude → Codex) never leaves the status bar and activity log naming the old CLI.
+ */
+export function alignActiveCliWithTemplate(settings: VersoSettings): Partial<VersoSettings> {
+  if (!CLI_KINDS.has(settings.activeLocalAi)) return {};
+  const cli = cliAgentForTemplate(settings.cliCommandTemplate);
+  if (!cli || cli.id === settings.activeLocalAi) return {};
+  return { activeLocalAi: cli.id, activeLocalAiLabel: cli.name };
 }
 
 export class VersoStore {
@@ -90,6 +110,7 @@ export class VersoStore {
       this.settings.maxAgentSteps = DEFAULT_SETTINGS.maxAgentSteps;
     }
     this.settings.cliCommandTemplate = upgradeLegacyCliTemplate(this.settings.cliCommandTemplate);
+    Object.assign(this.settings, alignActiveCliWithTemplate(this.settings));
     this.threads = Array.isArray(initial?.threads) ? initial.threads : [];
     this.failInterruptedThreads();
     this.suggestions = Array.isArray(initial?.suggestions) ? initial.suggestions : [];

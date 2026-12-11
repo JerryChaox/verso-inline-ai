@@ -277,6 +277,12 @@ export function templateRunsCli(template: string, cli: DetectedCliAgent["id"]): 
   return new RegExp(`^${cli}(\\.(exe|cmd|bat))?$`, "i").test(name);
 }
 
+/** The known agent CLI a template runs, by its executable's file name. */
+export function cliAgentForTemplate(template: string): { id: DetectedCliAgent["id"]; name: string } | null {
+  const def = CLI_DEFS.find((d) => templateRunsCli(template, d.id));
+  return def ? { id: def.id, name: def.name } : null;
+}
+
 export function buildCliCommandTemplate(
   agentId: DetectedCliAgent["id"],
   binPath: string,
@@ -292,7 +298,8 @@ export function buildCliCommandTemplate(
       // Read is deliberately NOT in --allowedTools: dontAsk already allows reads inside the cwd
       // (the vault), while a blanket "Read" approval would also allow reading any file on disk.
       // The prompt arrives on stdin: cmd.exe cannot carry it as an argument safely.
-      return `${quotedBin} -p --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,WebFetch,WebSearch"`;
+      // mcp__verso-cloud__* only matters when the opt-in Verso Cloud research server is in the config.
+      return `${quotedBin} -p --mcp-config "{{mcpConfig}}" --strict-mcp-config --tools "Read,WebFetch,WebSearch" --permission-mode dontAsk --allowedTools "mcp__obsidian-verso__*,mcp__verso-cloud__*,WebFetch,WebSearch"`;
     case "codex":
       // Vaults are rarely Git repos; read-only overrides a user-wide full-access sandbox so edits go through
       // Verso review; the Verso server is injected per run (auth header from env only when a token is set)

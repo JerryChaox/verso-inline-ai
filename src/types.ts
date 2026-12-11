@@ -128,6 +128,8 @@ export interface VersoSettings {
   cloudWorkerUrl: string;
   cloudToken: string;
   preferPiAgentOnCloud: boolean;
+  /** Opt-in: also mount the Verso Cloud research MCP (paid) into local Claude Code / Codex runs. */
+  attachCloudResearchMcp: boolean;
   cachedUserEmail: string;
   cachedPlan: string;
   cachedBalanceUsd: number | null;
@@ -174,6 +176,7 @@ export const DEFAULT_SETTINGS: VersoSettings = {
   cloudWorkerUrl: DEFAULT_VERSO_CLOUD_URL,
   cloudToken: "",
   preferPiAgentOnCloud: false,
+  attachCloudResearchMcp: false,
   cachedUserEmail: "",
   cachedPlan: "",
   cachedBalanceUsd: null,

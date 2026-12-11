@@ -32,7 +32,7 @@ import {
   testLocalCliConnection,
   testLocalLlmConnection,
 } from "./engine/localDetector";
-import { removeStaleMcpConfigs, VersoMcpServer } from "./engine/mcpServer";
+import { removeStaleMcpConfigs, resolveCloudResearchMcp, VersoMcpServer } from "./engine/mcpServer";
 import { getLocale, t } from "./i18n";
 import { VersoStore } from "./state/store";
 import { VersoContextTriggers } from "./triggers/contextTriggers";
@@ -47,7 +47,7 @@ import {
 } from "./types";
 import { FeedbackModal } from "./ui/feedbackModal";
 import { VersoQuotaModal } from "./ui/quotaModal";
-import { VersoSettingTab } from "./ui/settingsTab";
+import { SettingsTabSection, VersoSettingTab } from "./ui/settingsTab";
 
 function createObsidianHttpProbe(): HttpProbeFn {
   return async (url: string) => {
@@ -605,10 +605,11 @@ export default class ObsidianVersoPlugin extends Plugin {
   getActiveEngineSummary(): string {
     const s = this.store.settings;
     if (s.activeLocalAi === "ollama" || s.activeLocalAi === "lmstudio") {
-      return `${s.activeLocalAiLabel || s.activeLocalAi} (${s.model})`;
+      return `${s.activeLocalAiLabel || s.activeLocalAi} · ${s.model} · ${t("summaryOnDevice")}`;
     }
     if (s.activeLocalAi !== "none") {
-      return `${s.activeLocalAiLabel || s.activeLocalAi} (MCP)`;
+      const name = `${s.activeLocalAiLabel || s.activeLocalAi} · ${t("summaryLocalDirect")}`;
+      return resolveCloudResearchMcp(s) ? `${name} · ${t("summaryResearchMcp")}` : name;
     }
     if (s.engineMode === "verso_cloud") {
       if (s.cachedRunsRemaining !== null) {
@@ -619,7 +620,8 @@ export default class ObsidianVersoPlugin extends Plugin {
       }
       return t("tabCloud");
     }
-    return `${t("byokName")} (${s.model})`;
+    if (s.engineMode === "external_mcp") return t("summaryExternalMcp", { port: s.mcpPort });
+    return `${t("byokName")} · ${s.model}`;
   }
 
   private openQuickSwitcherMenu(ev: MouseEvent): void {
@@ -699,7 +701,7 @@ export default class ObsidianVersoPlugin extends Plugin {
     menu.showAtMouseEvent(ev);
   }
 
-  private openPluginSettings(section?: "cloud" | "local" | "advanced"): void {
+  private openPluginSettings(section?: SettingsTabSection): void {
     if (section && this.settingTab) {
       this.settingTab.selectTab(section);
     }

@@ -1,10 +1,9 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { DISCORD_INVITE_URL } from "../core/feedback";
-import { describeExecutionRoute } from "../core/routingInfo";
 import { ConnectionTestResult } from "../engine/localDetector";
-import { VersoMcpServer } from "../engine/mcpServer";
+import { cloudBaseUrl, VersoMcpServer } from "../engine/mcpServer";
 import { getLocale, t } from "../i18n";
-import { VersoStore } from "../state/store";
+import { alignActiveCliWithTemplate, VersoStore } from "../state/store";
 import {
   BuiltinProvider,
   DEFAULT_VERSO_CLOUD_URL,
@@ -14,7 +13,7 @@ import {
   WakeupMode,
 } from "../types";
 
-type SettingsTabSection = "cloud" | "local" | "advanced";
+export type SettingsTabSection = "local" | "cloud";
 
 export interface SettingsTabCallbacks {
   onActivateCloud: (token: string, cloudUrl?: string) => Promise<boolean>;
@@ -30,15 +29,36 @@ export interface SettingsTabCallbacks {
   onOpenFeedback: () => void;
 }
 
+/** Local CLIs that can mount the Verso Cloud research MCP per run. */
+const CLOUD_MCP_CLIS = new Set(["claude", "codex"]);
+
+/** Obsidian's own settings-group markup: 1.11+ draws it as one divided card, older versions as flat rows. */
+function settingGroup(parent: HTMLElement, heading?: string): HTMLElement {
+  const group = parent.createDiv({ cls: "setting-group" });
+  if (heading) new Setting(group).setName(heading).setHeading();
+  return group.createDiv({ cls: "setting-items" });
+}
+
+function disclosure(parent: HTMLElement, cls: string, summary: string, open: boolean, onToggle: (open: boolean) => void): HTMLElement {
+  const details = parent.createEl("details", { cls });
+  details.open = open;
+  details.addEventListener("toggle", () => onToggle(details.open));
+  details.createEl("summary", { text: summary });
+  return details;
+}
+
 export class VersoSettingTab extends PluginSettingTab {
   private activeTab: SettingsTabSection | null = null;
   private scanning = false;
   private scanStepText = "";
   private selectedModels = new Map<string, string>();
-  private lastBannerText = "";
   private lastTestLabel = "";
   private testing = false;
   private autoScanStarted = false;
+  /** Disclosure states survive the frequent re-renders; null = follow the default for the current mode. */
+  private advancedOpen: boolean | null = null;
+  private undetectedOpen = false;
+  private replaceTokenOpen = false;
 
   constructor(
     app: App,
@@ -57,14 +77,12 @@ export class VersoSettingTab extends PluginSettingTab {
   private resolveInitialTab(): SettingsTabSection {
     if (this.activeTab) return this.activeTab;
     const s = this.store.settings;
-    if (s.activeLocalAi !== "none") return "local";
-    if (s.engineMode === "builtin" || s.engineMode === "external_mcp") return "advanced";
+    if (s.engineMode !== "verso_cloud" || s.activeLocalAi !== "none") return "local";
     // Still on the default engine with no Cloud token: lead with whatever is already installed locally.
-    const unconfigured = s.engineMode === "verso_cloud" && !s.cloudToken.trim();
     const scan = s.lastLocalScan;
     const foundLocal =
       !scan || scan.httpServices.some((h) => h.available) || scan.cliAgents.some((c) => c.installed);
-    return unconfigured && foundLocal ? "local" : "cloud";
+    return !s.cloudToken.trim() && foundLocal ? "local" : "cloud";
   }
 
   hide(): void {
@@ -86,46 +104,15 @@ export class VersoSettingTab extends PluginSettingTab {
     // Pick the default tab only once the first scan has answered what is installed.
     if (!this.scanning) this.activeTab = currentTab;
 
-    // 1. Heading + Active Engine Pill + Segmented Tabs
-    new Setting(containerEl).setName(t("headingAiEngine")).setHeading();
-
-    const headerBar = containerEl.createDiv({ cls: "verso-settings-topbar" });
-    const statusPill = headerBar.createDiv({ cls: "verso-settings-active-pill" });
-    statusPill.createSpan({ cls: "verso-dot verso-dot-live" });
-    statusPill.createSpan({ text: this.callbacks.getActiveEngineSummary() });
-
-    const tabs = headerBar.createDiv({ cls: "verso-seg-tabs" });
-    const tabDefs: Array<{ id: SettingsTabSection; label: string }> = [
-      { id: "cloud", label: t("tabCloud") },
-      { id: "local", label: t("tabLocal") },
-      { id: "advanced", label: t("tabAdvanced") },
-    ];
-    for (const tab of tabDefs) {
-      const btn = tabs.createEl("button", {
-        cls: `verso-seg-btn ${currentTab === tab.id ? "is-active" : ""}`,
-        text: tab.label,
-        attr: { type: "button" },
-      });
-      btn.addEventListener("click", () => {
-        this.activeTab = tab.id;
-        this.display();
-      });
-    }
-
-    // 2. Active Tab Body
-    const panel = containerEl.createDiv({ cls: "verso-settings-panel" });
-    if (currentTab === "cloud") {
-      this.renderCloudTab(panel);
-    } else if (currentTab === "local") {
-      this.renderLocalTab(panel);
+    this.renderTopBar(containerEl, currentTab);
+    if (currentTab === "local") {
+      this.renderLocalView(containerEl);
     } else {
-      this.renderAdvancedTab(panel);
+      this.renderCloudView(containerEl);
     }
 
-    // 3. Writing Preferences (always accessible, clean & concise)
-    new Setting(containerEl).setName(t("headingWriting")).setHeading();
-
-    new Setting(containerEl)
+    const writing = settingGroup(containerEl, t("headingWriting"));
+    new Setting(writing)
       .setName(t("reviewEditsName"))
       .setDesc(t("reviewEditsDesc"))
       .addToggle((toggle) =>
@@ -135,8 +122,7 @@ export class VersoSettingTab extends PluginSettingTab {
             this.store.updateSettings({ defaultWriteMode: val ? "suggestion" : "direct" });
           }),
       );
-
-    new Setting(containerEl)
+    new Setting(writing)
       .setName(t("styleGuideName"))
       .setDesc(t("styleGuideDesc"))
       .addText((text) =>
@@ -148,83 +134,219 @@ export class VersoSettingTab extends PluginSettingTab {
           }),
       );
 
-    // 4. Community & Support (understated footer links, zero popups)
-    new Setting(containerEl).setName(t("headingCommunity")).setHeading();
-    new Setting(containerEl)
+    this.renderAdvanced(containerEl);
+
+    new Setting(settingGroup(containerEl))
       .setName(t("communityName"))
       .setDesc(t("communityDesc"))
-      .addButton((btn) =>
-        btn
-          .setButtonText(t("btnSendFeedback"))
-          .setCta()
-          .onClick(() => this.callbacks.onOpenFeedback()),
-      )
+      .addButton((btn) => btn.setButtonText(t("btnSendFeedback")).onClick(() => this.callbacks.onOpenFeedback()))
       .addButton((btn) =>
         btn.setButtonText(t("btnJoinDiscord")).onClick(() => window.open(DISCORD_INVITE_URL, "_blank")),
       )
       .addButton((btn) =>
         btn
           .setButtonText(t("btnGithubIssues"))
-          .onClick(() =>
-            window.open("https://github.com/JerryChaox/verso-inline-ai/issues", "_blank"),
-          ),
+          .onClick(() => window.open("https://github.com/JerryChaox/verso-inline-ai/issues", "_blank")),
       );
   }
 
-  private renderCloudTab(parent: HTMLElement): void {
+  private renderTopBar(parent: HTMLElement, currentTab: SettingsTabSection): void {
+    const bar = parent.createDiv({ cls: "verso-settings-topbar" });
+    const status = bar.createDiv({ cls: "verso-settings-status" });
+    status.createSpan({ cls: "verso-dot verso-dot-live" });
+    status.createSpan({ text: this.callbacks.getActiveEngineSummary() });
+
+    const tabs = bar.createDiv({ cls: "verso-seg-tabs", attr: { role: "tablist" } });
+    const tabDefs: Array<{ id: SettingsTabSection; label: string }> = [
+      { id: "local", label: t("tabLocal") },
+      { id: "cloud", label: t("tabCloud") },
+    ];
+    for (const tab of tabDefs) {
+      const selected = currentTab === tab.id;
+      const btn = tabs.createEl("button", {
+        cls: `verso-seg-btn${selected ? " is-active" : ""}`,
+        text: tab.label,
+        attr: { type: "button", role: "tab", "aria-selected": String(selected) },
+      });
+      btn.addEventListener("click", () => {
+        this.activeTab = tab.id;
+        this.display();
+      });
+    }
+  }
+
+  private renderLocalView(parent: HTMLElement): void {
+    const s = this.store.settings;
+    const scan = s.lastLocalScan;
+
+    if (this.scanning) {
+      const row = parent.createDiv({ cls: "verso-local-scanning" });
+      row.createSpan({ cls: "verso-dot verso-dot-pulse" });
+      row.createSpan({ text: this.scanStepText || t("scanningHttp") });
+      return;
+    }
+
+    if (!scan) {
+      new Setting(settingGroup(parent))
+        .setName(t("localIdleTitle"))
+        .setDesc(t("localIdleDesc"))
+        .addButton((btn) =>
+          btn
+            .setCta()
+            .setButtonText(t("btnDetectLocal"))
+            .onClick(() => void this.triggerLocalScan()),
+        );
+      return;
+    }
+
+    const liveHttp = scan.httpServices.filter((h) => h.available);
+    const installedCli = scan.cliAgents.filter((c) => c.installed);
+    const found = liveHttp.length + installedCli.length;
+
+    const list = settingGroup(parent);
+    const toolbar = new Setting(list)
+      .setClass("verso-local-toolbar")
+      .setName(found ? t("localFoundCount", { count: found }) : t("localNoneFound"));
+    if (this.lastTestLabel) toolbar.setDesc(this.lastTestLabel);
+    if (s.activeLocalAi !== "none") {
+      toolbar.addButton((btn) => {
+        btn.setButtonText(this.testing ? t("btnTesting") : t("btnTestConn")).onClick(() => {
+          void this.triggerConnectionTest();
+        });
+        btn.setDisabled(this.testing);
+      });
+    }
+    toolbar.addButton((btn) => btn.setButtonText(t("btnRescan")).onClick(() => void this.triggerLocalScan()));
+
+    for (const svc of liveHttp) this.renderHttpRow(list, svc);
+    for (const agent of installedCli) this.renderCliRow(list, agent);
+
+    if (CLOUD_MCP_CLIS.has(s.activeLocalAi)) this.renderCloudMcpToggle(settingGroup(parent));
+
+    const missing = [
+      ...scan.httpServices.filter((h) => !h.available).map((h) => ({ name: h.name, status: t("statusNotRunning") })),
+      ...scan.cliAgents.filter((c) => !c.installed).map((c) => ({ name: c.name, status: t("statusNotInstalled") })),
+    ];
+    if (missing.length) {
+      const details = disclosure(
+        parent,
+        "verso-disclosure",
+        t("localUndetected", { count: missing.length }),
+        this.undetectedOpen,
+        (open) => (this.undetectedOpen = open),
+      );
+      const rows = settingGroup(details);
+      for (const item of missing) {
+        new Setting(rows).setName(item.name).setDesc(item.status).setClass("verso-row-muted");
+      }
+    }
+  }
+
+  private renderHttpRow(parent: HTMLElement, svc: DetectedHttpService): void {
+    const isActive = this.store.settings.activeLocalAi === svc.id;
+    const row = new Setting(parent).setName(svc.name).setDesc(svc.baseUrl.replace(/^https?:\/\//, ""));
+    if (svc.models.length === 0) {
+      row.setDesc(`${svc.baseUrl.replace(/^https?:\/\//, "")} · ${t("statusNoModels")}`);
+      return;
+    }
+
+    const selected =
+      this.selectedModels.get(svc.id) ||
+      (isActive && svc.models.includes(this.store.settings.model) ? this.store.settings.model : svc.models[0]);
+    this.selectedModels.set(svc.id, selected);
+
+    row.addDropdown((dd) => {
+      for (const model of svc.models) dd.addOption(model, model);
+      dd.setValue(selected).onChange((chosen) => {
+        this.selectedModels.set(svc.id, chosen);
+        if (this.store.settings.activeLocalAi === svc.id) {
+          this.callbacks.onUseLocalLlm(svc, chosen);
+          this.lastTestLabel = "";
+          this.display();
+        }
+      });
+    });
+    row.addButton((btn) => {
+      btn.setButtonText(isActive ? t("btnInUse") : t("btnUse")).onClick(() => {
+        this.callbacks.onUseLocalLlm(svc, this.selectedModels.get(svc.id) || svc.models[0]);
+        this.lastTestLabel = "";
+        this.display();
+      });
+      if (isActive) btn.setCta();
+    });
+  }
+
+  private renderCliRow(parent: HTMLElement, agent: DetectedCliAgent): void {
+    const isActive = this.store.settings.activeLocalAi === agent.id;
+    new Setting(parent)
+      .setName(agent.name)
+      .setDesc([agent.version, agent.path].filter(Boolean).join(" · "))
+      .addButton((btn) => {
+        btn.setButtonText(isActive ? t("btnConnected") : t("btnConnect")).onClick(() => {
+          btn.setDisabled(true);
+          void this.callbacks.onConnectLocalCli(agent).then(() => {
+            this.lastTestLabel = "";
+            this.display();
+          });
+        });
+        if (isActive) btn.setCta();
+      });
+  }
+
+  private renderCloudMcpToggle(parent: HTMLElement): void {
+    const s = this.store.settings;
+    const missingToken = s.attachCloudResearchMcp && !s.cloudToken.trim();
+    const row = new Setting(parent)
+      .setName(t("attachCloudMcpName"))
+      .setDesc(missingToken ? t("attachCloudMcpNeedsToken") : t("attachCloudMcpDesc"))
+      .addToggle((toggle) =>
+        toggle.setValue(s.attachCloudResearchMcp).onChange((val) => {
+          this.store.updateSettings({ attachCloudResearchMcp: val });
+          this.display();
+        }),
+      );
+    if (missingToken) {
+      row.descEl.addClass("mod-warning");
+      row.addButton((btn) =>
+        btn
+          .setCta()
+          .setButtonText(t("btnGoActivateCloud"))
+          .onClick(() => {
+            this.activeTab = "cloud";
+            this.display();
+          }),
+      );
+    }
+  }
+
+  private renderCloudView(parent: HTMLElement): void {
     const s = this.store.settings;
     const isActivated = Boolean(s.cloudToken.trim());
     const isCloudActive = s.engineMode === "verso_cloud" && s.activeLocalAi === "none";
-    const cloudBase = (s.cloudWorkerUrl || DEFAULT_VERSO_CLOUD_URL).replace(/\/+$/, "");
-    const activateParams = new URLSearchParams({
-      lang: getLocale(),
-      src: "settings",
-    });
+    const cloudBase = cloudBaseUrl(s);
+    const activateParams = new URLSearchParams({ lang: getLocale(), src: "settings" });
     if (s.cachedUserId) activateParams.set("trial", s.cachedUserId);
     const activateUrl = `${cloudBase}/activate?${activateParams.toString()}`;
 
+    const group = settingGroup(parent);
+    const account = new Setting(group).setName(t("cloudAccountName"));
+    const desc = createFragment((frag) => {
+      frag.appendText(isActivated ? this.describeCloudAccount() : t("cloudSignInDesc"));
+      if (isActivated) {
+        frag.appendText(" · ");
+        frag.createEl("a", { cls: "verso-nowrap", text: t("btnActivateBrowser"), href: activateUrl });
+      }
+    });
+    account.setDesc(desc);
+    account.addButton((btn) => {
+      btn.setButtonText(isCloudActive ? t("btnInUse") : t("btnUseCloud")).onClick(() => {
+        this.callbacks.onUseCloud();
+        this.display();
+      });
+      if (isActivated) btn.setCta();
+    });
     if (isActivated) {
-      const planLabel =
-        s.cachedPlan === "trial"
-          ? getLocale() === "zh"
-            ? "免费试用"
-            : "Free Trial"
-          : s.cachedPlan === "pack_1000"
-            ? getLocale() === "zh"
-              ? "按次充值包"
-              : "Credit Pack"
-            : s.cachedPlan === "pro_monthly"
-              ? "Verso Cloud Pro"
-              : s.cachedUserEmail || "Verso Cloud";
-
-      const desc =
-        s.cachedRunsRemaining !== null
-          ? t("cloudStatusRuns", { label: planLabel, runs: s.cachedRunsRemaining })
-          : s.cachedPlan === "unlimited_pro"
-            ? t("cloudStatusUnlimited", { email: s.cachedUserEmail || "Pro" })
-            : s.cachedBalanceUsd !== null
-              ? t("cloudStatusBalance", {
-                  email: s.cachedUserEmail || "Cloud",
-                  balance: s.cachedBalanceUsd.toFixed(2),
-                })
-              : t("cloudStatusConnected", { email: planLabel });
-
-      new Setting(parent)
-        .setName(t("cloudAccountName"))
-        .setDesc(desc)
-        .addButton((btn) => {
-          btn.setButtonText(isCloudActive ? t("btnInUse") : t("btnSwitchUse"));
-          if (isCloudActive) btn.setCta();
-          btn.onClick(() => {
-            this.callbacks.onUseCloud();
-            this.display();
-          });
-        })
-        .addButton((btn) =>
-          btn.setButtonText(t("btnActivateBrowser")).onClick(() => {
-            window.open(activateUrl, "_blank");
-          }),
-        )
+      account
         .addButton((btn) =>
           btn.setButtonText(t("btnRefresh")).onClick(async () => {
             await this.callbacks.onRefreshCloudBalance();
@@ -238,20 +360,40 @@ export class VersoSettingTab extends PluginSettingTab {
           }),
         );
     } else {
-      new Setting(parent)
-        .setName(t("cloudAccountName"))
-        .setDesc(t("cloudSignInDesc"))
-        .addButton((btn) =>
-          btn
-            .setCta()
-            .setButtonText(t("btnActivateBrowser"))
-            .onClick(() => {
-              window.open(activateUrl, "_blank");
-            }),
-        );
+      account.addButton((btn) =>
+        btn
+          .setCta()
+          .setButtonText(t("btnActivateInBrowser"))
+          .onClick(() => window.open(activateUrl, "_blank")),
+      );
     }
 
-    // Token import row (kept available so trial users who top up can also paste token manually)
+    if (!isActivated) {
+      this.renderTokenInput(group);
+      return;
+    }
+
+    const mcpUrl = `${cloudBase}/mcp`;
+    const claudeCmd = `claude mcp add --transport http verso-research ${mcpUrl} --header "Authorization: Bearer ${s.cloudToken.trim()}"`;
+    new Setting(group)
+      .setName(t("externalMcpName"))
+      .setDesc(t("externalMcpDesc"))
+      .addButton((btn) =>
+        btn.setButtonText(t("btnCopyClaudeCmd")).onClick(() => void this.copy(claudeCmd, t("btnCopyClaudeCmd"))),
+      )
+      .addButton((btn) => btn.setButtonText(t("btnCopyMcpUrl")).onClick(() => void this.copy(mcpUrl, mcpUrl)));
+
+    const details = disclosure(
+      parent,
+      "verso-disclosure",
+      t("cloudReplaceToken"),
+      this.replaceTokenOpen,
+      (open) => (this.replaceTokenOpen = open),
+    );
+    this.renderTokenInput(settingGroup(details));
+  }
+
+  private renderTokenInput(parent: HTMLElement): void {
     let tokenDraft = "";
     new Setting(parent)
       .setName(t("proTokenName"))
@@ -267,230 +409,73 @@ export class VersoSettingTab extends PluginSettingTab {
             new Notice(t("proTokenMissing"));
             return;
           }
-          const ok = await this.callbacks.onActivateCloud(tokenDraft);
-          if (ok) this.display();
+          if (await this.callbacks.onActivateCloud(tokenDraft)) {
+            this.replaceTokenOpen = false;
+            this.display();
+          }
         }),
       );
   }
 
-  private renderLocalTab(parent: HTMLElement): void {
-    const scan = this.store.settings.lastLocalScan;
-
-    // State A: Scanning
-    if (this.scanning) {
-      const box = parent.createDiv({ cls: "verso-local-scan-box" });
-      const row = box.createDiv({ cls: "verso-local-scan-row" });
-      row.createSpan({ cls: "verso-dot verso-dot-pulse" });
-      row.createSpan({ text: this.scanStepText || t("scanningHttp") });
-      return;
+  private describeCloudAccount(): string {
+    const s = this.store.settings;
+    const zh = getLocale() === "zh";
+    const planLabel =
+      s.cachedPlan === "trial"
+        ? zh
+          ? "免费试用"
+          : "Free Trial"
+        : s.cachedPlan === "pack_1000"
+          ? zh
+            ? "按次充值包"
+            : "Credit Pack"
+          : s.cachedPlan === "pro_monthly"
+            ? "Verso Cloud Pro"
+            : s.cachedUserEmail || "Verso Cloud";
+    if (s.cachedRunsRemaining !== null) return t("cloudStatusRuns", { label: planLabel, runs: s.cachedRunsRemaining });
+    if (s.cachedPlan === "unlimited_pro") return t("cloudStatusUnlimited", { email: s.cachedUserEmail || "Pro" });
+    if (s.cachedBalanceUsd !== null) {
+      return t("cloudStatusBalance", { email: s.cachedUserEmail || "Cloud", balance: s.cachedBalanceUsd.toFixed(2) });
     }
+    return t("cloudStatusConnected", { email: planLabel });
+  }
 
-    // State B: Idle (before first explicit scan click)
-    if (!scan) {
-      const idle = parent.createDiv({ cls: "verso-local-idle" });
-      idle.createDiv({ cls: "verso-local-idle-title", text: t("localIdleTitle") });
-      idle.createDiv({ cls: "verso-local-idle-desc", text: t("localIdleDesc") });
-      const btnWrap = idle.createDiv({ cls: "verso-local-idle-cta" });
-      const scanBtn = btnWrap.createEl("button", {
-        cls: "mod-cta",
-        text: t("btnDetectLocal"),
-        attr: { type: "button" },
-      });
-      scanBtn.addEventListener("click", () => {
-        void this.triggerLocalScan();
-      });
-      return;
-    }
-
-    // State C: Scan Results
-    const httpCount = scan.httpServices.filter((h) => h.available).length;
-    const cliCount = scan.cliAgents.filter((c) => c.installed).length;
-
-    const topRow = parent.createDiv({ cls: "verso-local-summary-row" });
-    topRow.createSpan({
-      cls: "verso-local-summary-text",
-      text: t("scanSummary", { http: httpCount, cli: cliCount }),
-    });
-    const rescanBtn = topRow.createEl("button", {
-      cls: "verso-btn-xs",
-      text: t("btnRescan"),
-      attr: { type: "button" },
-    });
-    rescanBtn.addEventListener("click", () => {
-      void this.triggerLocalScan();
-    });
-
-    // Group 1: Local HTTP LLM Services
-    parent.createDiv({ cls: "verso-local-group-label", text: t("localGroupHttp") });
-    const httpList = parent.createDiv({ cls: "verso-local-list" });
-    for (const svc of scan.httpServices) {
-      this.renderHttpRow(httpList, svc);
-    }
-
-    // Group 2: Local CLI Agents
-    parent.createDiv({ cls: "verso-local-group-label", text: t("localGroupCli") });
-    const cliList = parent.createDiv({ cls: "verso-local-list" });
-    for (const agent of scan.cliAgents) {
-      this.renderCliRow(cliList, agent);
-    }
-
-    // Active Local Feedback Banner + Test Connection button
-    const activeLocal = this.store.settings.activeLocalAi;
-    if (activeLocal !== "none") {
-      const banner = parent.createDiv({ cls: "verso-local-banner" });
-      const bannerMsg =
-        this.lastBannerText ||
-        (activeLocal === "ollama" || activeLocal === "lmstudio"
-          ? t("bannerLocalLlmActive", {
-              name: this.store.settings.activeLocalAiLabel || activeLocal,
-              model: this.store.settings.model,
-            })
-          : t("bannerLocalCliActive", {
-              port: this.store.settings.mcpPort,
-              name: this.store.settings.activeLocalAiLabel || activeLocal,
-            }));
-      banner.createSpan({ cls: "verso-local-banner-text", text: bannerMsg });
-
-      const testBtn = banner.createEl("button", {
-        cls: "verso-btn-xs",
-        text: this.testing ? t("btnTesting") : this.lastTestLabel || t("btnTestConn"),
-        attr: { type: "button" },
-      });
-      testBtn.disabled = this.testing;
-      testBtn.addEventListener("click", () => {
-        void this.triggerConnectionTest();
-      });
-
-      const route = describeExecutionRoute(this.store.settings, getLocale());
-      const routeMeta = parent.createDiv({ cls: "verso-local-route-meta" });
-      routeMeta.createSpan({
-        cls: "verso-route-chip",
-        text: `${t("routeBridgePrefix")}: ${route.bridgeLabel}`,
-      });
-      routeMeta.createSpan({
-        cls: `verso-route-chip ${route.isOnDeviceOnly ? "is-on-device" : "is-hosted"}`,
-        text: `${t("routeModelPrefix")}: ${route.modelLabel}`,
-      });
+  private async copy(text: string, what: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      new Notice(t("noticeCopied", { what }));
+    } catch {
+      new Notice(t("noticeCopyFailed"));
     }
   }
 
-  private renderHttpRow(container: HTMLElement, svc: DetectedHttpService): void {
-    const isActive = this.store.settings.activeLocalAi === svc.id;
-    const row = container.createDiv({
-      cls: `verso-local-row ${svc.available ? "" : "is-muted"}`,
-    });
-
-    const left = row.createDiv({ cls: "verso-local-row-left" });
-    left.createSpan({ cls: `verso-dot ${svc.available ? "verso-dot-live" : "verso-dot-off"}` });
-    left.createSpan({ cls: "verso-local-name", text: svc.name });
-    left.createSpan({
-      cls: "verso-local-meta",
-      text: svc.baseUrl.replace(/^https?:\/\//, ""),
-    });
-
-    const right = row.createDiv({ cls: "verso-local-row-right" });
-    if (!svc.available) {
-      right.createSpan({ cls: "verso-local-status", text: t("statusNotRunning") });
-      return;
-    }
-
-    if (svc.models.length === 0) {
-      right.createSpan({ cls: "verso-local-status", text: t("statusNoModels") });
-      return;
-    }
-
-    const currentSelected =
-      this.selectedModels.get(svc.id) ||
-      (isActive && svc.models.includes(this.store.settings.model)
-        ? this.store.settings.model
-        : svc.models[0]);
-    this.selectedModels.set(svc.id, currentSelected);
-
-    const select = right.createEl("select", { cls: "verso-local-select dropdown" });
-    for (const model of svc.models) {
-      const opt = select.createEl("option", { value: model, text: model });
-      if (model === currentSelected) opt.selected = true;
-    }
-    select.addEventListener("change", () => {
-      const chosen = select.value;
-      this.selectedModels.set(svc.id, chosen);
-      if (this.store.settings.activeLocalAi === svc.id) {
-        this.callbacks.onUseLocalLlm(svc, chosen);
-        this.lastBannerText = t("bannerLocalLlmActive", { name: svc.name, model: chosen });
-        this.lastTestLabel = "";
-        this.display();
-      }
-    });
-
-    const useBtn = right.createEl("button", {
-      cls: isActive ? "verso-btn-xs mod-cta" : "verso-btn-xs",
-      text: isActive ? t("btnInUse") : t("btnUse"),
-      attr: { type: "button" },
-    });
-    useBtn.addEventListener("click", () => {
-      const chosen = this.selectedModels.get(svc.id) || svc.models[0];
-      this.callbacks.onUseLocalLlm(svc, chosen);
-      this.lastBannerText = t("bannerLocalLlmActive", { name: svc.name, model: chosen });
-      this.lastTestLabel = "";
-      this.display();
-    });
-  }
-
-  private renderCliRow(container: HTMLElement, agent: DetectedCliAgent): void {
-    const isActive = this.store.settings.activeLocalAi === agent.id;
-    const row = container.createDiv({
-      cls: `verso-local-row ${agent.installed ? "" : "is-muted"}`,
-    });
-
-    const left = row.createDiv({ cls: "verso-local-row-left" });
-    left.createSpan({ cls: `verso-dot ${agent.installed ? "verso-dot-live" : "verso-dot-off"}` });
-    left.createSpan({ cls: "verso-local-name", text: agent.name });
-    left.createSpan({
-      cls: "verso-local-meta",
-      text: agent.installed ? [agent.version, agent.path].filter(Boolean).join(" · ") : agent.bin,
-    });
-
-    const right = row.createDiv({ cls: "verso-local-row-right" });
-    if (!agent.installed) {
-      right.createSpan({ cls: "verso-local-status", text: t("statusNotInstalled") });
-      return;
-    }
-
-    const btn = right.createEl("button", {
-      cls: isActive ? "verso-btn-xs mod-cta" : "verso-btn-xs",
-      text: isActive ? t("btnConnected") : t("btnConnect"),
-      attr: { type: "button" },
-    });
-    btn.addEventListener("click", () => {
-      btn.disabled = true;
-      void this.callbacks.onConnectLocalCli(agent).then(() => {
-        this.lastBannerText = t("bannerLocalCliActive", {
-          port: this.store.settings.mcpPort,
-          name: agent.name,
-        });
-        this.lastTestLabel = "";
-        this.display();
-      });
-    });
-  }
-
-  private renderAdvancedTab(parent: HTMLElement): void {
+  private renderAdvanced(parent: HTMLElement): void {
     const s = this.store.settings;
     const isByokActive = s.engineMode === "builtin" && s.activeLocalAi === "none";
+    const isManualBridge = s.engineMode === "external_mcp" && s.wakeupMode !== "cli";
 
-    new Setting(parent)
+    const details = disclosure(
+      parent,
+      "verso-advanced-disclosure",
+      t("advancedSummary"),
+      this.advancedOpen ?? (isByokActive || isManualBridge),
+      (open) => (this.advancedOpen = open),
+    );
+    const byok = settingGroup(details);
+    const bridge = settingGroup(details);
+
+    new Setting(byok)
       .setName(t("byokName"))
       .setDesc(t("byokDesc"))
       .addButton((btn) => {
-        btn.setButtonText(isByokActive ? t("btnInUse") : t("btnSwitchUse"));
-        if (isByokActive) btn.setCta();
-        btn.onClick(() => {
+        btn.setButtonText(isByokActive ? t("btnInUse") : t("btnSwitchUse")).onClick(() => {
           this.callbacks.onUseByok();
           this.display();
         });
+        if (isByokActive) btn.setCta();
       });
 
-    new Setting(parent)
+    new Setting(byok)
       .setName(t("modelName"))
       .addDropdown((dd) =>
         dd
@@ -508,31 +493,25 @@ export class VersoSettingTab extends PluginSettingTab {
         }),
       );
 
-    new Setting(parent)
-      .setName(t("apiKeyName"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text
-          .setPlaceholder(t("apiKeyPlaceholder"))
-          .setValue(s.apiKey)
-          .onChange((val) => this.store.updateSettings({ apiKey: val.trim() }));
-      });
+    new Setting(byok).setName(t("apiKeyName")).addText((text) => {
+      text.inputEl.type = "password";
+      text
+        .setPlaceholder(t("apiKeyPlaceholder"))
+        .setValue(s.apiKey)
+        .onChange((val) => this.store.updateSettings({ apiKey: val.trim() }));
+    });
 
-    new Setting(parent)
-      .setName(t("baseUrlName"))
-      .addText((text) =>
-        text
-          .setPlaceholder("https://api.deepseek.com/v1")
-          .setValue(s.apiBaseUrl)
-          .onChange((val) => this.store.updateSettings({ apiBaseUrl: val.trim() })),
-      );
+    new Setting(byok).setName(t("baseUrlName")).addText((text) =>
+      text
+        .setPlaceholder("https://api.deepseek.com/v1")
+        .setValue(s.apiBaseUrl)
+        .onChange((val) => this.store.updateSettings({ apiBaseUrl: val.trim() })),
+    );
 
-    new Setting(parent)
+    new Setting(bridge)
       .setName(t("mcpServerName"))
       .setDesc(
-        this.mcpServer.isRunning()
-          ? t("mcpRunningAt", { url: this.mcpServer.getEndpointUrl() })
-          : t("mcpStopped"),
+        this.mcpServer.isRunning() ? t("mcpRunningAt", { url: this.mcpServer.getEndpointUrl() }) : t("mcpStopped"),
       )
       .addToggle((toggle) =>
         toggle.setValue(s.mcpEnabled).onChange(async (val) => {
@@ -542,49 +521,40 @@ export class VersoSettingTab extends PluginSettingTab {
         }),
       );
 
-    new Setting(parent)
-      .setName(t("wakeupModeName"))
-      .addDropdown((dd) =>
-        dd
-          .addOption("cli", t("wakeupCli"))
-          .addOption("wait_for_tasks", t("wakeupWaitForTasks"))
-          .addOption("webhook", t("wakeupWebhook"))
-          .setValue(s.wakeupMode)
-          .onChange((val) => {
-            this.store.updateSettings({ wakeupMode: val as WakeupMode });
-            this.display();
-          }),
-      );
+    new Setting(bridge).setName(t("wakeupModeName")).addDropdown((dd) =>
+      dd
+        .addOption("cli", t("wakeupCli"))
+        .addOption("wait_for_tasks", t("wakeupWaitForTasks"))
+        .addOption("webhook", t("wakeupWebhook"))
+        .setValue(s.wakeupMode)
+        .onChange((val) => {
+          this.store.updateSettings({ wakeupMode: val as WakeupMode });
+          this.display();
+        }),
+    );
 
     if (s.wakeupMode === "cli") {
-      new Setting(parent)
-        .setName(t("cliTemplateName"))
-        .addText((text) =>
-          text.setValue(s.cliCommandTemplate).onChange((val) => {
-            this.store.updateSettings({ cliCommandTemplate: val });
-          }),
-        );
+      new Setting(bridge).setName(t("cliTemplateName")).addText((text) =>
+        text.setValue(s.cliCommandTemplate).onChange((val) => {
+          const next = { ...this.store.settings, cliCommandTemplate: val };
+          this.store.updateSettings({ cliCommandTemplate: val, ...alignActiveCliWithTemplate(next) });
+        }),
+      );
     }
 
     if (s.wakeupMode === "webhook") {
-      new Setting(parent)
-        .setName(t("webhookUrlName"))
-        .addText((text) =>
-          text.setValue(s.webhookUrl).onChange((val) => {
-            this.store.updateSettings({ webhookUrl: val.trim() });
-          }),
-        );
-    }
-
-    new Setting(parent)
-      .setName(t("customCloudUrlName"))
-      .addText((text) =>
-        text.setValue(s.cloudWorkerUrl).onChange((val) => {
-          this.store.updateSettings({
-            cloudWorkerUrl: val.trim().replace(/\/+$/, "") || DEFAULT_VERSO_CLOUD_URL,
-          });
+      new Setting(bridge).setName(t("webhookUrlName")).addText((text) =>
+        text.setValue(s.webhookUrl).onChange((val) => {
+          this.store.updateSettings({ webhookUrl: val.trim() });
         }),
       );
+    }
+
+    new Setting(bridge).setName(t("customCloudUrlName")).addText((text) =>
+      text.setValue(s.cloudWorkerUrl).onChange((val) => {
+        this.store.updateSettings({ cloudWorkerUrl: val.trim().replace(/\/+$/, "") || DEFAULT_VERSO_CLOUD_URL });
+      }),
+    );
   }
 
   private async triggerLocalScan(): Promise<void> {

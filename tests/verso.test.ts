@@ -394,12 +394,12 @@ describe("Bilingual i18n & Local AI Detector", () => {
       setLocaleOverrideForTest("en");
       expect(t("btnDetectLocal")).toBe("Detect local AI");
       expect(t("diffAccept")).toBe("✓ Accept");
-      expect(t("scanSummary", { http: 1, cli: 3 })).toContain("1 local model server(s)");
+      expect(t("localFoundCount", { count: 4 })).toBe("4 local AI detected");
 
       setLocaleOverrideForTest("zh");
       expect(t("btnDetectLocal")).toBe("检测本机 AI");
       expect(t("diffAccept")).toBe("✓ 接受");
-      expect(t("scanSummary", { http: 1, cli: 3 })).toContain("1 个本地模型服务");
+      expect(t("localFoundCount", { count: 4 })).toBe("已检测到 4 项本地 AI");
     } finally {
       setLocaleOverrideForTest(null);
     }

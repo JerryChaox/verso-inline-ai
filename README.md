@@ -14,6 +14,7 @@
 
 - **No extra subscription**: Click **Detect local AI** (it also runs on its own the first time you open Settings) to find **Claude Code**, **Codex CLI**, **Gemini CLI**, **Ollama** or **LM Studio** on this computer and connect with one click. Or bring your own API key (Gemini, Claude, DeepSeek or any OpenAI-compatible endpoint).
 - **Least privilege by default**: Claude Code runs scoped to your vault folder. It can read the PDFs and images in your vault, but it cannot run shell commands or write files on its own.
+- **Optional cloud research for local CLIs**: With a Verso Cloud token, turn on **Attach Verso Research Cloud MCP** (Settings → Local AI, off by default) to give Claude Code or Codex Verso Cloud's academic search, deep web reading and scanned-PDF parsing for each run. You can also add the same MCP to Claude Code, Codex or any MCP client yourself: Settings → Verso Cloud → **Copy Claude Code command** / **Copy MCP URL**. Tool calls use your Verso Cloud runs.
 - **You approve every edit**: In the default review mode, changes arrive as rendered diffs you accept or reject; nothing is rewritten behind your back.
 
 ## Zero-Sidebar `@` Inline Editing, Rendered Diffs, Artifacts & Canvas
@@ -34,7 +35,7 @@ Verso Inline is **Optional Payment**. Everything above is free with Local AI or 
 
 ## Network Usage & Privacy
 
-- **Zero Background or Local-Mode Telemetry**: The plugin never scans your vault, never phones home on startup, and sends nothing in the background. In **Local AI** and **BYOK** modes it makes no request to Verso servers, apart from feedback you choose to send. Local AI detection only checks programs on this computer's PATH and local servers on `127.0.0.1`.
+- **Zero Background or Local-Mode Telemetry**: The plugin never scans your vault, never phones home on startup, and sends nothing in the background. In **Local AI** and **BYOK** modes it makes no request to Verso servers, apart from feedback you choose to send and, only if you turn it on, the optional Verso Research Cloud MCP below. Local AI detection only checks programs on this computer's PATH and local servers on `127.0.0.1`.
 - **User-Initiated Requests Only**: Network requests happen only when you run an `@` directive, a Canvas/PDF action, a Cloud activation check, or send feedback.
 - **User-Initiated Feedback**: Only when you open the Feedback window (command palette, Settings, or the `Feedback` button on a failed task) and click **Send feedback** does the plugin send your message, your optional contact handle, and these labels: engine type, plugin version, operating system and language. It goes to `https://verso-cloud-worker.jerrychaox.workers.dev/v1/feedback`. The window shows exactly what will be included; no note content or vault paths are ever attached.
 - **Temporary Cloud Quality Traces (7-Day Auto-Purge)**: In **Verso Cloud** mode only, the gateway may keep the short `@` instruction, the AI output and edit-size integer counts (lines and characters of the edited range, never its text) for up to 7 days to debug errors. Vault notes and filenames are never stored in trace tables, and no data is used to train models.
@@ -42,6 +43,7 @@ Verso Inline is **Optional Payment**. Everything above is free with Local AI or 
   - In **Verso Cloud** mode: `https://verso-cloud-worker.jerrychaox.workers.dev` (or your configured cloud endpoint).
   - In **BYOK** mode: directly to your chosen provider (`generativelanguage.googleapis.com`, `api.anthropic.com`, or your custom OpenAI-compatible base URL).
   - In **Local MCP** mode: binds locally to `127.0.0.1:27124` by default.
+  - Only with **Attach Verso Research Cloud MCP** on (off by default) and a Verso Cloud token: your local Claude Code or Codex also connects to `https://verso-cloud-worker.jerrychaox.workers.dev/mcp` (or your configured cloud endpoint) and sends the research tool requests it chooses to make (search queries, URLs, PDF pages to parse). Turn it off and no such request is made.
   - When you send feedback: `https://verso-cloud-worker.jerrychaox.workers.dev/v1/feedback`.
 - **Privacy Policy**: [https://verso-cloud-worker.jerrychaox.workers.dev/privacy](https://verso-cloud-worker.jerrychaox.workers.dev/privacy)
 
