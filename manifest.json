@@ -1,7 +1,7 @@
 {
   "id": "verso-inline-ai",
   "name": "Verso Inline",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "minAppVersion": "1.6.0",
   "description": "Type @ in any note for inline AI edits with rendered diffs, build clickable verso-map thinking maps that jump to note lines and highlighted PDF pages, and run it free on your own Claude Code, Codex or Ollama.",
   "author": "JerryChaox",
