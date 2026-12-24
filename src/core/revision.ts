@@ -44,18 +44,32 @@ export function normalizeLineEndings(text: string, eol: "\r\n" | "\n"): string {
   return eol === "\r\n" ? lf.replace(/\n/g, "\r\n") : lf;
 }
 
+function splitsCrlfPair(content: string, from: number, to: number): boolean {
+  const splitsLeading =
+    content.charCodeAt(from) === 10 && from > 0 && content.charCodeAt(from - 1) === 13;
+  const splitsTrailing =
+    content.charCodeAt(to - 1) === 13 && to < content.length && content.charCodeAt(to) === 10;
+  return splitsLeading || splitsTrailing;
+}
+
 /**
- * Finds `target` inside `content`, trying an exact verbatim match first and falling back to
- * CRLF-tolerant matching mapped back to the exact character offsets in `content`.
+ * Finds `target` inside `content`, trying an exact verbatim match first (without splitting any
+ * `\r\n` pair) and falling back to CRLF-tolerant matching mapped back to exact offsets in `content`.
  */
 export function findVerbatimRange(
   content: string,
   target: string,
 ): { from: number; to: number } | null {
   if (!target) return null;
-  const exact = content.indexOf(target);
-  if (exact !== -1) {
-    return { from: exact, to: exact + target.length };
+  let searchFrom = 0;
+  while (searchFrom <= content.length - target.length) {
+    const exact = content.indexOf(target, searchFrom);
+    if (exact === -1) break;
+    const end = exact + target.length;
+    if (!splitsCrlfPair(content, exact, end)) {
+      return { from: exact, to: end };
+    }
+    searchFrom = exact + 1;
   }
   if (!content.includes("\r\n") && !target.includes("\r\n")) {
     return null;

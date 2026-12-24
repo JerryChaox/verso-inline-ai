@@ -171,7 +171,7 @@ describe("PDF target Markdown note resolution (Bug 1)", () => {
     ).toBe(-1);
   });
 
-  it("does not false-match a short link that metadataCache resolved to a different PDF", () => {
+  it("does not false-match a short link or partial path that metadataCache resolved to a different PDF", () => {
     const candidates: OpenMarkdownCandidate[] = [
       {
         path: "Other/Notes.md",
@@ -181,6 +181,69 @@ describe("PDF target Markdown note resolution (Bug 1)", () => {
       },
     ];
     expect(findAssociatedMarkdownIndex(pdf, candidates)).toBe(-1);
+
+    const activeSubPdf = {
+      path: "Active/sub/paper.pdf",
+      name: "paper.pdf",
+      basename: "paper",
+    };
+    const partialPathCandidates: OpenMarkdownCandidate[] = [
+      {
+        path: "Review/Notes.md",
+        basename: "Notes",
+        resolvedLinks: ["Archive/sub/paper.pdf"],
+        cachedLinks: ["sub/paper.pdf#page=2"],
+      },
+    ];
+    expect(findAssociatedMarkdownIndex(activeSubPdf, partialPathCandidates)).toBe(-1);
+  });
+
+  it("matches angle-bracket Markdown links with #subpath and relative ./ or ../ links in live content", () => {
+    const spacedPdf = {
+      path: "0-Inbox/附件/English Study.pdf",
+      name: "English Study.pdf",
+      basename: "English Study",
+    };
+    expect(
+      findAssociatedMarkdownIndex(spacedPdf, [
+        {
+          path: "Study/Reading.md",
+          basename: "Reading",
+          content: "See [PDF](<0-Inbox/附件/English Study.pdf#page=3>)",
+        },
+      ]),
+    ).toBe(0);
+
+    // Relative ../ link resolved against the open note's directory
+    expect(
+      findAssociatedMarkdownIndex(pdf, [
+        {
+          path: "0-Inbox/Notes/Study.md",
+          basename: "Study",
+          content: "Ref: [PDF](../附件/英语学习.pdf#page=1)",
+        },
+      ]),
+    ).toBe(0);
+
+    // Relative ./ link in same directory matches, while ./ in a different directory does not
+    expect(
+      findAssociatedMarkdownIndex(pdf, [
+        {
+          path: "0-Inbox/附件/Scratch.md",
+          basename: "Scratch",
+          content: "Ref: [PDF](./英语学习.pdf)",
+        },
+      ]),
+    ).toBe(0);
+    expect(
+      findAssociatedMarkdownIndex(pdf, [
+        {
+          path: "Other/Scratch.md",
+          basename: "Scratch",
+          content: "Ref: [PDF](./英语学习.pdf)",
+        },
+      ]),
+    ).toBe(-1);
   });
 
   it("falls back to ensureCompanionNote in VersoPdfBridge.resolveTargetMarkdownNote when only unrelated tabs are open", async () => {
@@ -286,6 +349,52 @@ describe("CRLF tolerance & append mode on verso_propose_suggestion (Bug 2)", () 
     expect(files.get(path)).toBe(
       "# Heading\r\n\r\nLine 1 updated.\r\nLine 2 updated.\r\n\r\nClosing line.\r\n",
     );
+  });
+
+  it("never splits CRLF pairs on LF-prefixed or CR-suffixed targets", async () => {
+    const path = "SplitGuard.md";
+    const original = "Line one.\r\nLine two.\r\n";
+
+    // LF-prefixed target must map to the full "\r\nLine two." token rather than splitting \r|\n
+    const lfPrefixed = findVerbatimRange(original, "\nLine two.");
+    expect(lfPrefixed).toEqual({ from: 9, to: 20 });
+    expect(original.slice(lfPrefixed!.from, lfPrefixed!.to)).toBe("\r\nLine two.");
+
+    // CR-suffixed target that would split a \r\n pair must be rejected
+    expect(findVerbatimRange(original, "Line one.\r")).toBeNull();
+
+    // Propose + accept with LF-prefixed target must keep clean \r\n with zero \r\r\n or lone \r
+    const { files, executor } = makeToolEnv({ [path]: original });
+    const rev = computeRevision(original);
+    const proposeRes = await executor.execute("verso_propose_suggestion", {
+      path,
+      expectedRevision: rev,
+      targetText: "\nLine two.",
+      replacementText: "\nNew two.",
+    });
+    expect(proposeRes.ok).toBe(true);
+    const sugId = (proposeRes.data as { suggestion: { id: string } }).suggestion.id;
+    const acceptRes = await executor.reviewSuggestion(sugId, "accept");
+    expect(acceptRes.ok).toBe(true);
+    const updated = files.get(path)!;
+    expect(updated).toBe("Line one.\r\nNew two.\r\n");
+    expect(updated).not.toContain("\r\r\n");
+    expect(updated.replace(/\r\n/g, "")).not.toContain("\r");
+
+    // Removing the newline via LF-prefixed target also must not leave a lone \r behind
+    const joinEnv = makeToolEnv({ [path]: original });
+    const joinPropose = await joinEnv.executor.execute("verso_propose_suggestion", {
+      path,
+      expectedRevision: rev,
+      targetText: "\nLine two.",
+      replacementText: " Line two.",
+    });
+    expect(joinPropose.ok).toBe(true);
+    const joinId = (joinPropose.data as { suggestion: { id: string } }).suggestion.id;
+    expect((await joinEnv.executor.reviewSuggestion(joinId, "accept")).ok).toBe(true);
+    const joined = joinEnv.files.get(path)!;
+    expect(joined).toBe("Line one. Line two.\r\n");
+    expect(joined.replace(/\r\n/g, "")).not.toContain("\r");
   });
 
   it("narrowSuggestion drops unchanged neighbor lines cleanly on Windows CRLF without leaving stray CR", () => {

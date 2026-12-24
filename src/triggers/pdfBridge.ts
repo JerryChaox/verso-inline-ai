@@ -49,19 +49,45 @@ function decodeLinkTarget(raw: string): string {
   }
 }
 
+function resolveRelativeVaultPath(baseFilePath: string, target: string): string {
+  const baseParts = normVaultPath(baseFilePath).split("/");
+  baseParts.pop();
+  const parts = [...baseParts];
+  for (const seg of target.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length > 0) parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.join("/");
+}
+
 function linkTargetsPdf(
   rawLink: string,
+  sourceNotePath: string,
   pdfPathLower: string,
   pdfNameLower: string,
-  resolvedOtherWithSameName: boolean,
+  resolvedNorm: string[],
 ): boolean {
   const target = decodeLinkTarget(rawLink);
   if (!target) return false;
+
+  if (target.startsWith("./") || target.startsWith("../")) {
+    return resolveRelativeVaultPath(sourceNotePath, target) === pdfPathLower;
+  }
+
   if (target === pdfPathLower) return true;
+
+  const resolvedElsewhere = resolvedNorm.some(
+    (p) => p === target || p.endsWith(`/${target}`),
+  );
+  if (resolvedElsewhere) return false;
+
   if (target.includes("/")) {
     return pdfPathLower.endsWith(`/${target}`);
   }
-  if (resolvedOtherWithSameName) return false;
   return target === pdfNameLower;
 }
 
@@ -72,7 +98,7 @@ function extractPdfLinksFromContent(content: string): string[] {
   while ((m = wikiRe.exec(content)) !== null) {
     links.push(m[1]);
   }
-  const mdRe = /\]\((?:<([^>#]+\.pdf)>|([^)#\s]+\.pdf))(?:#[^)]*)?\)/gi;
+  const mdRe = /\]\((?:<([^>]+\.pdf(?:#[^>]*)?)>|([^)#\s]+\.pdf))(?:#[^)]*)?\)/gi;
   while ((m = mdRe.exec(content)) !== null) {
     links.push(m[1] ?? m[2]);
   }
@@ -115,19 +141,15 @@ export function findAssociatedMarkdownIndex(
     if (resolvedNorm.some((p) => p === pdfPathLower)) {
       score = 3;
     } else {
-      const resolvedOtherWithSameName =
-        Boolean(pdfNameLower) &&
-        resolvedNorm.some((p) => p === pdfNameLower || p.endsWith(`/${pdfNameLower}`));
-
       const rawLinks = cand.cachedLinks ?? [];
       const hasCachedLink = rawLinks.some((link) =>
-        linkTargetsPdf(link, pdfPathLower, pdfNameLower, resolvedOtherWithSameName),
+        linkTargetsPdf(link, cand.path, pdfPathLower, pdfNameLower, resolvedNorm),
       );
       const hasContentLink =
         !hasCachedLink &&
         Boolean(cand.content) &&
         extractPdfLinksFromContent(cand.content!).some((link) =>
-          linkTargetsPdf(link, pdfPathLower, pdfNameLower, resolvedOtherWithSameName),
+          linkTargetsPdf(link, cand.path, pdfPathLower, pdfNameLower, resolvedNorm),
         );
 
       if (hasCachedLink || hasContentLink) {
