@@ -5,8 +5,12 @@ import {
   CanvasMutationOp,
   NoteEditOp,
   applyCanvasMutations,
+  computeAppendEdit,
   computeRevision,
   computeTextEdits,
+  detectDominantEol,
+  findVerbatimRange,
+  normalizeLineEndings,
   slugifyTitle,
 } from "./revision";
 import { PdfReadOptions } from "./pdfText";
@@ -91,7 +95,7 @@ export const VERSO_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: "verso_propose_suggestion",
     description:
-      "Propose a reviewable inline replacement (Accept / Reject diff widget) in a Markdown note without immediately overwriting the prose.",
+      'Propose a reviewable inline suggestion (Accept / Reject diff widget) in a Markdown note without immediately overwriting the prose. Use mode="append" when appending a verso-map or new section at the bottom of a note (no targetText needed).',
     inputSchema: {
       type: "object",
       properties: {
@@ -100,19 +104,26 @@ export const VERSO_TOOL_DEFINITIONS: ToolDefinition[] = [
           type: "string",
           description: "Revision hash from the latest verso_read_note call.",
         },
+        mode: {
+          type: "string",
+          enum: ["replace", "append"],
+          description:
+            'Use "replace" (default) to replace targetText, or "append" to append replacementText at the bottom of the note (recommended for verso-map or new sections; targetText is optional).',
+        },
         targetText: {
           type: "string",
           description:
-            "Exact text in the note to replace: only the inline '@ ...' directive line, or only the text the user asked to change. Never include surrounding paragraphs.",
+            'Required when mode is "replace" (default). Exact text in the note to replace: only the inline \'@ ...\' directive line, or only the text the user asked to change. Never include surrounding paragraphs. Omit when mode is "append".',
         },
         replacementText: {
           type: "string",
-          description: "Proposed replacement markdown for targetText alone; never repeat neighboring text that stays unchanged.",
+          description:
+            "Proposed markdown for targetText alone in replace mode (never repeat unchanged neighboring text), or the new block to append at the bottom in append mode.",
         },
         commentId: { type: "string", description: "Optional comment ID this suggestion addresses." },
         rationale: { type: "string", description: "Short one-sentence rationale shown on the diff card." },
       },
-      required: ["path", "expectedRevision", "targetText", "replacementText"],
+      required: ["path", "expectedRevision", "replacementText"],
     },
   },
   {
@@ -544,6 +555,7 @@ export class VersoToolExecutor {
           return await this.proposeSuggestion({
             path: stringArg(args.path),
             expectedRevision: stringArg(args.expectedRevision),
+            mode: optionalString(args.mode),
             targetText: stringArg(args.targetText),
             replacementText: stringArg(args.replacementText),
             commentId: optionalString(args.commentId),
@@ -752,11 +764,16 @@ export class VersoToolExecutor {
   private async proposeSuggestion(input: {
     path: string;
     expectedRevision: string;
+    mode?: string;
     targetText: string;
     replacementText: string;
     commentId?: string;
     rationale?: string;
   }): Promise<ToolCallResult> {
+    const mode = input.mode ?? "replace";
+    if (mode !== "replace" && mode !== "append") {
+      return { ok: false, error: 'mode must be "replace" or "append".' };
+    }
     const current = await this.vault.readFile(input.path);
     if (current === null) {
       return { ok: false, error: `Note not found: ${input.path}` };
@@ -768,14 +785,43 @@ export class VersoToolExecutor {
         error: `Revision mismatch on ${input.path}: expected ${input.expectedRevision}, actual ${currentRevision}. Re-read before proposing suggestion.`,
       };
     }
-    if (!input.targetText || !current.includes(input.targetText)) {
+
+    const eol = detectDominantEol(current);
+
+    if (mode === "append") {
+      if (!input.replacementText || !input.replacementText.trim()) {
+        return { ok: false, error: "replacementText is required when mode is \"append\"." };
+      }
+      const replacementText = normalizeLineEndings(input.replacementText, eol).replace(/^(?:\r?\n)+/, "");
+      const suggestion = this.store.createSuggestion({
+        notePath: input.path,
+        commentId: input.commentId,
+        mode: "append",
+        targetText: "",
+        replacementText,
+        rationale: input.rationale,
+        expandOriginal: false,
+      });
+      this.store.addActivity(
+        input.path,
+        `Proposed append suggestion (${suggestion.id}): ${input.rationale || "ready for Accept/Reject"}`,
+        "done",
+        input.commentId,
+      );
+      return { ok: true, data: { suggestion } };
+    }
+
+    const matchedRange = findVerbatimRange(current, input.targetText);
+    if (!matchedRange) {
       return {
         ok: false,
         error: `targetText not found verbatim in ${input.path}. Make sure targetText matches the exact text in the note.`,
       };
     }
+    const verbatimTarget = current.slice(matchedRange.from, matchedRange.to);
+    const normalizedReplacement = normalizeLineEndings(input.replacementText, eol);
 
-    const { targetText, replacementText } = narrowSuggestion(current, input.targetText, input.replacementText);
+    const { targetText, replacementText } = narrowSuggestion(current, verbatimTarget, normalizedReplacement);
     if (targetText === replacementText) {
       return { ok: false, error: "replacementText is identical to targetText; nothing to suggest." };
     }
@@ -825,21 +871,32 @@ export class VersoToolExecutor {
     if (current === null) {
       return { ok: false, error: `Note not found: ${suggestion.notePath}` };
     }
-    const computed = computeTextEdits(current, [
-      {
-        mode: "replace",
-        targetText: suggestion.targetText,
-        replacementText: suggestion.replacementText,
-      },
-    ]);
-    if (!computed.ok) {
-      return { ok: false, error: computed.error };
+
+    let ranges;
+    let newContent: string;
+    if (suggestion.mode === "append") {
+      const appended = computeAppendEdit(current, suggestion.replacementText);
+      ranges = appended.ranges;
+      newContent = appended.newContent;
+    } else {
+      const computed = computeTextEdits(current, [
+        {
+          mode: "replace",
+          targetText: suggestion.targetText,
+          replacementText: suggestion.replacementText,
+        },
+      ]);
+      if (!computed.ok) {
+        return { ok: false, error: computed.error };
+      }
+      ranges = computed.ranges;
+      newContent = computed.newContent;
     }
 
     await this.vault.applyNoteRangeEdits(
       suggestion.notePath,
-      computed.ranges,
-      computed.newContent,
+      ranges,
+      newContent,
     );
     this.store.setSuggestionStatus(suggestionId, "accepted");
     if (suggestion.commentId) {
@@ -856,7 +913,7 @@ export class VersoToolExecutor {
       data: {
         suggestionId,
         status: "accepted",
-        revision: computeRevision(computed.newContent),
+        revision: computeRevision(newContent),
       },
     };
   }
@@ -1199,10 +1256,12 @@ export function narrowSuggestion(
   replacementText: string,
 ): { targetText: string; replacementText: string } {
   const start = note.indexOf(targetText);
-  const target = targetText.split("\n");
-  const replacement = replacementText.split("\n");
+  const targetEol = targetText.includes("\r\n") ? "\r\n" : "\n";
+  const repEol = replacementText.includes("\r\n") ? "\r\n" : targetEol;
+  const target = targetText.split(targetEol);
+  const replacement = replacementText.split(repEol);
 
-  const following = note.slice(start + targetText.length).replace(/^\n/, "").split("\n");
+  const following = note.slice(start + targetText.length).replace(/^\r?\n/, "").split(/\r?\n/);
   for (let k = Math.min(following.length, replacement.length - 1); k > 0; k--) {
     const copied = following.slice(0, k);
     if (copied.join("").trim() && replacement.slice(-k).join("\n") === copied.join("\n")) {
@@ -1223,11 +1282,11 @@ export function narrowSuggestion(
     tail++;
   }
   const narrowed = {
-    targetText: target.slice(head, target.length - tail).join("\n"),
-    replacementText: replacement.slice(head, replacement.length - tail).join("\n"),
+    targetText: target.slice(head, target.length - tail).join(targetEol),
+    replacementText: replacement.slice(head, replacement.length - tail).join(repEol),
   };
-  const offset = target.slice(0, head).join("\n").length + (head > 0 ? 1 : 0);
+  const offset = target.slice(0, head).join(targetEol).length + (head > 0 ? targetEol.length : 0);
   return narrowed.targetText.trim() && note.indexOf(narrowed.targetText) === start + offset
     ? narrowed
-    : { targetText, replacementText: replacement.join("\n") };
+    : { targetText, replacementText: replacement.join(repEol) };
 }

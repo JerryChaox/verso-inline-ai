@@ -419,6 +419,13 @@ export class VersoContextTriggers {
     let targetNotePath: string;
     if (files.length === 1 && first instanceof TFile && first.extension === "md") {
       targetNotePath = first.path;
+    } else if (
+      files.length === 1 &&
+      first instanceof TFile &&
+      first.extension === "pdf" &&
+      this.handlers.resolvePdfTargetNote
+    ) {
+      targetNotePath = await this.handlers.resolvePdfTargetNote(first);
     } else {
       const activeMd = this.app.workspace.getActiveViewOfType(MarkdownView)?.file;
       targetNotePath =

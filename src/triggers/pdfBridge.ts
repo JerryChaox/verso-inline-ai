@@ -15,6 +15,137 @@ import { slugifyTitle } from "../core/revision";
 import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 
+export interface PdfFileDescriptor {
+  path: string;
+  name: string;
+  basename: string;
+}
+
+export interface OpenMarkdownCandidate {
+  path: string;
+  basename: string;
+  /** Resolved vault target paths from `app.metadataCache.resolvedLinks[file.path]`. */
+  resolvedLinks?: string[];
+  /** Raw link and embed targets from `app.metadataCache.getFileCache(file)`. */
+  cachedLinks?: string[];
+  /** Live editor content as fallback before metadataCache finishes indexing fresh edits. */
+  content?: string;
+}
+
+function normVaultPath(raw: string): string {
+  return raw.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+}
+
+function decodeLinkTarget(raw: string): string {
+  const stripped = raw
+    .split("#")[0]
+    .split("|")[0]
+    .trim()
+    .replace(/^<|>$/g, "");
+  try {
+    return normVaultPath(decodeURIComponent(stripped));
+  } catch {
+    return normVaultPath(stripped);
+  }
+}
+
+function linkTargetsPdf(
+  rawLink: string,
+  pdfPathLower: string,
+  pdfNameLower: string,
+  resolvedOtherWithSameName: boolean,
+): boolean {
+  const target = decodeLinkTarget(rawLink);
+  if (!target) return false;
+  if (target === pdfPathLower) return true;
+  if (target.includes("/")) {
+    return pdfPathLower.endsWith(`/${target}`);
+  }
+  if (resolvedOtherWithSameName) return false;
+  return target === pdfNameLower;
+}
+
+function extractPdfLinksFromContent(content: string): string[] {
+  const links: string[] = [];
+  const wikiRe = /\[\[([^\]|#]+\.pdf)(?:[#|][^\]]*)?\]\]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = wikiRe.exec(content)) !== null) {
+    links.push(m[1]);
+  }
+  const mdRe = /\]\((?:<([^>#]+\.pdf)>|([^)#\s]+\.pdf))(?:#[^)]*)?\)/gi;
+  while ((m = mdRe.exec(content)) !== null) {
+    links.push(m[1] ?? m[2]);
+  }
+  return links;
+}
+
+function basenameMatchesPdf(noteBasename: string, pdfBaseLower: string): boolean {
+  if (!pdfBaseLower) return false;
+  const noteBase = noteBasename.trim().toLowerCase();
+  if (noteBase === pdfBaseLower) return true;
+  if (!noteBase.startsWith(pdfBaseLower)) return false;
+  const rest = noteBase.slice(pdfBaseLower.length);
+  return (
+    /^\s*[-—–]\s+\S/.test(rest) ||
+    /^[\s_-]*(notes?|reading notes?|research notes?|summary|笔记)$/i.test(rest)
+  );
+}
+
+/**
+ * Picks the open Markdown note associated with `pdf`, or `-1` if none matches so callers fall back
+ * to creating/using a dedicated companion note instead of hijacking an unrelated open tab.
+ * Priority: confirmed resolved link to `pdf` > raw cached/content link > basename/companion match.
+ */
+export function findAssociatedMarkdownIndex(
+  pdf: PdfFileDescriptor,
+  candidates: OpenMarkdownCandidate[],
+): number {
+  const pdfPathLower = normVaultPath(pdf.path);
+  const pdfNameLower = (pdf.name || pdfPathLower.split("/").pop() || "").toLowerCase();
+  const pdfBaseLower = pdf.basename.trim().toLowerCase();
+
+  let bestIndex = -1;
+  let bestScore = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    let score = 0;
+
+    const resolvedNorm = (cand.resolvedLinks ?? []).map(normVaultPath);
+    if (resolvedNorm.some((p) => p === pdfPathLower)) {
+      score = 3;
+    } else {
+      const resolvedOtherWithSameName =
+        Boolean(pdfNameLower) &&
+        resolvedNorm.some((p) => p === pdfNameLower || p.endsWith(`/${pdfNameLower}`));
+
+      const rawLinks = cand.cachedLinks ?? [];
+      const hasCachedLink = rawLinks.some((link) =>
+        linkTargetsPdf(link, pdfPathLower, pdfNameLower, resolvedOtherWithSameName),
+      );
+      const hasContentLink =
+        !hasCachedLink &&
+        Boolean(cand.content) &&
+        extractPdfLinksFromContent(cand.content!).some((link) =>
+          linkTargetsPdf(link, pdfPathLower, pdfNameLower, resolvedOtherWithSameName),
+        );
+
+      if (hasCachedLink || hasContentLink) {
+        score = 2;
+      } else if (basenameMatchesPdf(cand.basename, pdfBaseLower)) {
+        score = 1;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIndex = i;
+    }
+  }
+
+  return bestIndex;
+}
+
 export interface PdfBridgeCallbacks {
   ensureCompanionNote: (sourcePath: string, heading: string) => Promise<string>;
   onAskAiFromPdf: (payload: {
@@ -199,16 +330,39 @@ export class VersoPdfBridge {
   }
 
   /**
-   * Returns an open Markdown note in split-screen if available, otherwise creates/uses companion note.
+   * Returns an open Markdown note associated with `pdfFile` (linking to it or matching its
+   * companion basename), or falls back to creating/using its dedicated companion note.
    */
   async resolveTargetMarkdownNote(pdfFile: TFile): Promise<{ path: string; leaf: WorkspaceLeaf | null }> {
     const mdLeaves = this.app.workspace.getLeavesOfType("markdown");
-    // Prefer a visible split-screen Markdown leaf that already has a file open
     const validLeaves = mdLeaves.filter(
       (l) => l.view instanceof MarkdownView && Boolean(l.view.file),
     );
-    if (validLeaves.length > 0) {
-      const chosen = validLeaves[0];
+    const resolvedAll = this.app.metadataCache?.resolvedLinks ?? {};
+    const candidates: OpenMarkdownCandidate[] = validLeaves.map((leaf) => {
+      const view = leaf.view as MarkdownView;
+      const file = view.file!;
+      const resolvedMap = resolvedAll[file.path];
+      const cache = this.app.metadataCache?.getFileCache?.(file);
+      const cachedLinks = [
+        ...(cache?.links ?? []).map((item) => item.link),
+        ...(cache?.embeds ?? []).map((item) => item.link),
+      ];
+      return {
+        path: file.path,
+        basename: file.basename,
+        resolvedLinks: resolvedMap ? Object.keys(resolvedMap) : undefined,
+        cachedLinks,
+        content: typeof view.editor?.getValue === "function" ? view.editor.getValue() : undefined,
+      };
+    });
+
+    const matchedIdx = findAssociatedMarkdownIndex(
+      { path: pdfFile.path, name: pdfFile.name, basename: pdfFile.basename },
+      candidates,
+    );
+    if (matchedIdx >= 0) {
+      const chosen = validLeaves[matchedIdx];
       const file = (chosen.view as MarkdownView).file!;
       return { path: file.path, leaf: chosen };
     }

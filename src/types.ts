@@ -86,6 +86,7 @@ export interface PendingSuggestion {
   id: string;
   notePath: string;
   commentId?: string;
+  mode?: "replace" | "append";
   targetText: string;
   replacementText: string;
   rationale?: string;

@@ -27,6 +27,95 @@ export interface ComputedRangeEdit {
   insertText: string;
 }
 
+export function detectDominantEol(text: string): "\r\n" | "\n" {
+  let crlf = 0;
+  let lfOnly = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) {
+      if (i > 0 && text.charCodeAt(i - 1) === 13) crlf++;
+      else lfOnly++;
+    }
+  }
+  return crlf > 0 && crlf >= lfOnly ? "\r\n" : "\n";
+}
+
+export function normalizeLineEndings(text: string, eol: "\r\n" | "\n"): string {
+  const lf = text.replace(/\r\n/g, "\n");
+  return eol === "\r\n" ? lf.replace(/\n/g, "\r\n") : lf;
+}
+
+/**
+ * Finds `target` inside `content`, trying an exact verbatim match first and falling back to
+ * CRLF-tolerant matching mapped back to the exact character offsets in `content`.
+ */
+export function findVerbatimRange(
+  content: string,
+  target: string,
+): { from: number; to: number } | null {
+  if (!target) return null;
+  const exact = content.indexOf(target);
+  if (exact !== -1) {
+    return { from: exact, to: exact + target.length };
+  }
+  if (!content.includes("\r\n") && !target.includes("\r\n")) {
+    return null;
+  }
+
+  const normNeedle = target.replace(/\r\n/g, "\n");
+  if (!normNeedle) return null;
+
+  let normContent = "";
+  const normToOrig: number[] = [];
+  for (let i = 0; i < content.length; i++) {
+    normToOrig.push(i);
+    if (content.charCodeAt(i) === 13 && content.charCodeAt(i + 1) === 10) {
+      normContent += "\n";
+      i++;
+    } else {
+      normContent += content[i];
+    }
+  }
+  normToOrig.push(content.length);
+
+  const matchIdx = normContent.indexOf(normNeedle);
+  if (matchIdx === -1) return null;
+  return {
+    from: normToOrig[matchIdx],
+    to: normToOrig[matchIdx + normNeedle.length],
+  };
+}
+
+/**
+ * Computes a clean bottom-of-note append edit that preserves `current`'s dominant line ending,
+ * ensures single blank-line separation on non-empty notes, and replaces empty/whitespace-only notes cleanly.
+ */
+export function computeAppendEdit(
+  current: string,
+  replacementText: string,
+): { newContent: string; ranges: ComputedRangeEdit[] } {
+  const eol = detectDominantEol(current);
+  const body = normalizeLineEndings(replacementText, eol).replace(/^(?:\r?\n)+/, "");
+  if (current.trim().length === 0) {
+    return {
+      newContent: body,
+      ranges: [{ fromOffset: 0, toOffset: current.length, insertText: body }],
+    };
+  }
+  let prefix: string;
+  if (/(?:\r?\n){2}$/.test(current)) {
+    prefix = "";
+  } else if (/\r?\n$/.test(current)) {
+    prefix = eol;
+  } else {
+    prefix = eol + eol;
+  }
+  const insertText = prefix + body;
+  return {
+    newContent: current + insertText,
+    ranges: [{ fromOffset: current.length, toOffset: current.length, insertText }],
+  };
+}
+
 /**
  * Applies a sequence of surgical text edits in memory and returns both the new content
  * and the exact offset replacements (so an open CM6 editor can apply them incrementally).
@@ -41,10 +130,11 @@ export function computeTextEdits(
   for (let i = 0; i < edits.length; i++) {
     const op = edits[i];
     const mode = op.mode ?? (op.targetText ? "replace" : "append");
-    const replacement = op.replacementText ?? "";
+    const eol = detectDominantEol(content);
+    const replacement = normalizeLineEndings(op.replacementText ?? "", eol);
 
     if (mode === "append") {
-      const prefix = content.length > 0 && !content.endsWith("\n") ? "\n\n" : "";
+      const prefix = content.length > 0 && !/\r?\n$/.test(content) ? eol + eol : "";
       const insertText = prefix + replacement;
       ranges.push({ fromOffset: content.length, toOffset: content.length, insertText });
       content += insertText;
@@ -52,7 +142,7 @@ export function computeTextEdits(
     }
 
     if (mode === "prepend") {
-      const suffix = content.length > 0 && !replacement.endsWith("\n") ? "\n\n" : "";
+      const suffix = content.length > 0 && !/\r?\n$/.test(replacement) ? eol + eol : "";
       const insertText = replacement + suffix;
       ranges.push({ fromOffset: 0, toOffset: 0, insertText });
       content = insertText + content;
@@ -64,8 +154,8 @@ export function computeTextEdits(
       return { ok: false, error: `Edit #${i + 1} with mode="${mode}" requires targetText.` };
     }
 
-    const idx = content.indexOf(target);
-    if (idx === -1) {
+    const range = findVerbatimRange(content, target);
+    if (!range) {
       return {
         ok: false,
         error: `Edit #${i + 1} could not find targetText in note: ${JSON.stringify(target.slice(0, 80))}`,
@@ -73,17 +163,17 @@ export function computeTextEdits(
     }
 
     if (mode === "replace") {
-      ranges.push({ fromOffset: idx, toOffset: idx + target.length, insertText: replacement });
-      content = content.slice(0, idx) + replacement + content.slice(idx + target.length);
+      ranges.push({ fromOffset: range.from, toOffset: range.to, insertText: replacement });
+      content = content.slice(0, range.from) + replacement + content.slice(range.to);
     } else if (mode === "insert_after") {
-      const pos = idx + target.length;
-      const insertText = replacement.startsWith("\n") ? replacement : `\n\n${replacement}`;
+      const pos = range.to;
+      const insertText = /^\r?\n/.test(replacement) ? replacement : `${eol}${eol}${replacement}`;
       ranges.push({ fromOffset: pos, toOffset: pos, insertText });
       content = content.slice(0, pos) + insertText + content.slice(pos);
     } else if (mode === "insert_before") {
-      const insertText = replacement.endsWith("\n") ? replacement : `${replacement}\n\n`;
-      ranges.push({ fromOffset: idx, toOffset: idx, insertText });
-      content = content.slice(0, idx) + insertText + content.slice(idx);
+      const insertText = /\r?\n$/.test(replacement) ? replacement : `${replacement}${eol}${eol}`;
+      ranges.push({ fromOffset: range.from, toOffset: range.from, insertText });
+      content = content.slice(0, range.from) + insertText + content.slice(range.from);
     }
   }
 

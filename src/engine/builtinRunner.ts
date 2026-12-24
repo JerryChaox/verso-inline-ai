@@ -64,6 +64,7 @@ function consumesDirective(call: NormalizedToolCall, thread: CommentThread): boo
     target.includes(anchorText) &&
     !(typeof replacement === "string" && replacement.includes(anchorText));
   if (call.name === "verso_propose_suggestion") {
+    if (call.args.mode === "append") return false;
     return call.args.commentId === thread.id || replaces(call.args.targetText, call.args.replacementText);
   }
   if (call.name === "verso_edit_note" && Array.isArray(call.args.edits)) {

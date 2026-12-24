@@ -342,6 +342,7 @@ export class VersoStore {
   createSuggestion(input: {
     notePath: string;
     commentId?: string;
+    mode?: "replace" | "append";
     targetText: string;
     replacementText: string;
     rationale?: string;
@@ -351,6 +352,7 @@ export class VersoStore {
       id: createId("sug"),
       notePath: input.notePath,
       commentId: input.commentId,
+      ...(input.mode ? { mode: input.mode } : {}),
       targetText: input.targetText,
       replacementText: input.replacementText,
       rationale: input.rationale,

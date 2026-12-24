@@ -9,6 +9,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType, keymap } from "@codemirror/view";
 import { App, Component, MarkdownRenderer, editorInfoField } from "obsidian";
+import { findVerbatimRange } from "../core/revision";
 import { t } from "../i18n";
 import { VersoStore } from "../state/store";
 import { CommentThread, PendingSuggestion } from "../types";
@@ -240,6 +241,7 @@ class SuggestionDiffWidget extends WidgetType {
     return (
       other.suggestion.id === this.suggestion.id &&
       other.suggestion.status === this.suggestion.status &&
+      other.suggestion.mode === this.suggestion.mode &&
       other.suggestion.replacementText === this.suggestion.replacementText
     );
   }
@@ -286,57 +288,59 @@ class SuggestionDiffWidget extends WidgetType {
       this.callbacks.onReviewSuggestion(this.suggestion.id, "reject");
     });
 
-    // 2. Original / Source section — collapsed by default with coral left gutter bar
+    // 2. Original / Source section — omitted for pure append suggestions; collapsed by default otherwise
     const sourceText = this.suggestion.targetText;
-    const sourceLineCount = Math.max(1, sourceText.split("\n").length);
-    const sourceWrap = wrap.createDiv({ cls: "verso-diff-section verso-diff-source-wrap" });
+    if (this.suggestion.mode !== "append" && sourceText.length > 0) {
+      const sourceLineCount = Math.max(1, sourceText.replace(/\r\n/g, "\n").split("\n").length);
+      const sourceWrap = wrap.createDiv({ cls: "verso-diff-section verso-diff-source-wrap" });
 
-    const sourceToggle = sourceWrap.createEl("button", {
-      cls: "verso-diff-source-toggle",
-      type: "button",
-    });
+      const sourceToggle = sourceWrap.createEl("button", {
+        cls: "verso-diff-source-toggle",
+        type: "button",
+      });
 
-    const chevron = sourceToggle.createSpan({
-      cls: "verso-diff-chevron",
-      text: "▸",
-    });
+      const chevron = sourceToggle.createSpan({
+        cls: "verso-diff-chevron",
+        text: "▸",
+      });
 
-    sourceToggle.createSpan({
-      cls: "verso-diff-pill verso-diff-pill-source",
-      text: t("diffOriginal"),
-    });
+      sourceToggle.createSpan({
+        cls: "verso-diff-pill verso-diff-pill-source",
+        text: t("diffOriginal"),
+      });
 
-    sourceToggle.createSpan({
-      cls: "verso-diff-source-summary",
-      text:
-        sourceLineCount > 1
-          ? `${t("diffExpandOriginal", { count: sourceLineCount })} · ${summarizeSourceLine(sourceText)}`
-          : summarizeSourceLine(sourceText),
-    });
+      sourceToggle.createSpan({
+        cls: "verso-diff-source-summary",
+        text:
+          sourceLineCount > 1
+            ? `${t("diffExpandOriginal", { count: sourceLineCount })} · ${summarizeSourceLine(sourceText)}`
+            : summarizeSourceLine(sourceText),
+      });
 
-    const sourceBody = sourceWrap.createDiv({ cls: "verso-diff-source-body markdown-rendered" });
-    let sourceRendered = false;
+      const sourceBody = sourceWrap.createDiv({ cls: "verso-diff-source-body markdown-rendered" });
+      let sourceRendered = false;
 
-    const toggleSource = () => {
-      const expanded = sourceWrap.classList.toggle("is-expanded");
-      chevron.textContent = expanded ? "▾" : "▸";
-      if (expanded && !sourceRendered && this.renderComp) {
-        sourceRendered = true;
-        renderRichContent(
-          this.app,
-          sourceText,
-          sourceBody,
-          this.suggestion.notePath,
-          this.renderComp,
-        );
-      }
-    };
-    sourceToggle.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      toggleSource();
-    });
-    if (this.suggestion.expandOriginal) toggleSource();
+      const toggleSource = () => {
+        const expanded = sourceWrap.classList.toggle("is-expanded");
+        chevron.textContent = expanded ? "▾" : "▸";
+        if (expanded && !sourceRendered && this.renderComp) {
+          sourceRendered = true;
+          renderRichContent(
+            this.app,
+            sourceText,
+            sourceBody,
+            this.suggestion.notePath,
+            this.renderComp,
+          );
+        }
+      };
+      sourceToggle.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleSource();
+      });
+      if (this.suggestion.expandOriginal) toggleSource();
+    }
 
     // 3. Proposed / New content section — richly rendered by default with emerald left gutter bar
     const proposedWrap = wrap.createDiv({ cls: "verso-diff-section verso-diff-proposed-wrap" });
@@ -425,11 +429,22 @@ export function createVersoInlineExtension(
     // Track anchor ranges already claimed by suggestions or active threads
     const claimedRanges: Array<{ from: number; to: number }> = [];
 
-    // 1. Pending Suggestions first: replace full-line source blocks in-place with rendered collapsible diff
+    // 1. Pending Suggestions first: replace full-line source blocks in-place or dock append cards at bottom
     for (const suggestion of pendingSuggestions) {
-      const idx = fullText.indexOf(suggestion.targetText);
-      if (idx === -1) continue;
-      const end = idx + suggestion.targetText.length;
+      if (suggestion.mode === "append") {
+        items.push(
+          Decoration.widget({
+            widget: new SuggestionDiffWidget(app, suggestion, callbacks),
+            block: true,
+            side: 1,
+          }).range(state.doc.length),
+        );
+        continue;
+      }
+
+      const matched = findVerbatimRange(fullText, suggestion.targetText);
+      if (!matched) continue;
+      const { from: idx, to: end } = matched;
       const startLine = state.doc.lineAt(idx);
       const endLine = state.doc.lineAt(end);
       const coversFullLines =
